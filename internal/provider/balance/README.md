@@ -369,9 +369,9 @@ A:
 
 ## 相关资源
 
-- [原始设计文档](/tmp/balance_optimization_plan.md)
-- [接口定义](internal/provider/balance/core/interface.go)
-- [示例代码](internal/provider/balance/core/manager_test.go)
+- [余额模块重构实施报告](IMPLEMENTATION.md)
+- [接口定义](core/interface.go)
+- [示例代码](core/manager_test.go)
 
 ---
 
