@@ -85,7 +85,8 @@ type BalanceProvider interface {
 - TestMemoryCache_Eviction
 - TestProviderRegistry_Basic
 
-**DeepSeek Provider 测试（12个，全部通过）**
+**DeepSeek Provider 测试（6个，全部通过）** ★ 2026-12-04 订正：原写 12 个 —— 实测
+`grep -c '^func Test' internal/provider/balance/providers/deepseek_test.go` = **6**
 - 基础功能测试
 - 多场景响应解析测试
 - 余额拆分测试
@@ -188,7 +189,7 @@ feat: 重构余额查询模块，采用插件化架构
 
 ### ✅ 已规避风险
 1. **向后兼容性**：通过适配层保证
-2. **测试覆盖**：20个测试全部通过
+2. **测试覆盖**：14个测试全部通过（core 8 + providers 6）★ 2026-12-04 订正：原写 20 个
 3. **代码审查**：结构清晰，易于review
 
 ### ⚠️ 需要关注
@@ -217,7 +218,7 @@ feat: 重构余额查询模块，采用插件化架构
 
 1. **设计方案**：`/tmp/balance_optimization_plan.md`
 2. **使用文档**：`internal/provider/balance/README.md`
-3. **测试报告**：所有测试通过（core: 8/8, providers: 12/12）
+3. **测试报告**：所有测试通过（core: 8/8, providers: 6/6）★ 2026-12-04 订正：原写 providers 12/12
 4. **代码审查**：待安排
 
 ## 总结
@@ -226,7 +227,7 @@ feat: 重构余额查询模块，采用插件化架构
 
 ✅ **架构重构**：插件化设计，清晰的分层
 ✅ **功能增强**：缓存、并发、重试、监控
-✅ **测试完备**：20个测试全部通过
+✅ **测试完备**：14个测试全部通过（core 8 + providers 6）★ 2026-12-04 订正：原写 20 个
 ✅ **向后兼容**：无缝升级，零破坏
 ✅ **文档完整**：使用指南、示例、FAQ
 

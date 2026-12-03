@@ -14,9 +14,13 @@ internal/provider/balance/
 │   ├── cache.go            # 缓存实现
 │   └── manager_test.go     # 测试
 ├── providers/              # Provider 实现
-│   ├── registry.go         # 注册中心
+│   ├── registry.go         # 注册中心（★ 2026-12-04 订正：本文件实际在 `core/` 下 ——
+│   │                       # `core/registry.go`，`providers/` 下**没有** registry.go）
 │   ├── deepseek.go         # DeepSeek 实现
-│   ├── moonshot.go         # Moonshot 实现
+│   ├── deepseek.go         # DeepSeek 实现（★ 2026-12-04 订正：本文件原写 `moonshot.go` ——
+│   │                       # 仓内**没有** `providers/moonshot.go`；Moonshot 余额读取在
+│   │                       # `internal/provider/balance.go` 的 `readMoonshot`，适配层仍为 TODO
+│   │                       # （`internal/provider/balance_adapter.go:29` 注释态））
 │   └── ...                 # 其他 providers
 ├── parser/                 # 解析器（未来）
 │   ├── jsonpath.go         # JSONPath 解析
