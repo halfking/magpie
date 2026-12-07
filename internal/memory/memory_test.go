@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,21 @@ func save(t *testing.T, text, kind, scope string, tags ...string) *Memory {
 		t.Fatal(err)
 	}
 	return m
+}
+
+// A memory is stored with the zone it was saved in, not in UTC: read back
+// as a day, UTC puts 04:30 in Shanghai on the day before (Norethcy on X).
+func TestSaveKeepsTheLocalZone(t *testing.T) {
+	at := fresh(t)
+	*at = time.Date(2026, 11, 11, 4, 30, 0, 0, time.FixedZone("CST", 8*3600))
+	m := save(t, "Answer in Chinese", Preference, Global)
+	b, err := os.ReadFile(filepath.Join(Dir(), m.ID+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "updated: \"2026-11-11T04:30:00+08:00\"") && !strings.Contains(string(b), "updated: 2026-11-11T04:30:00+08:00\n") {
+		t.Fatalf("not saved in the local zone: %s", b)
+	}
 }
 
 func TestSaveKeepsOneOfTheSameText(t *testing.T) {
@@ -133,17 +149,25 @@ func TestUnreadableFileIsNeverWrittenOver(t *testing.T) {
 	}
 }
 
-// The last good generation is read when the file is cut short.
-func TestCutShortFileReadFromItsBackup(t *testing.T) {
+// meta.json cut short is read from its last good generation, and the
+// memories are still each its own file.
+func TestCutShortMetaReadFromItsBackup(t *testing.T) {
 	fresh(t)
 	save(t, "first", Fact, Global)
-	save(t, "second", Fact, Global) // keeps the first generation as .bak
-	if err := os.WriteFile(Path(), []byte(`{"memo`), 0o600); err != nil {
+	if err := Decline("k1"); err != nil {
+		t.Fatal(err)
+	}
+	save(t, "second", Fact, Global) // keeps the generation with k1 as .bak
+	if err := os.WriteFile(filepath.Join(Dir(), "meta.json"), []byte(`{"vers`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	all, _, err := All()
-	if err != nil || len(all) != 1 || all[0].Text != "first" {
-		t.Fatalf("read %v, %v; want the backup's one memory", all, err)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("read %v, %v; want both memories", all, err)
+	}
+	b, err := Collect()
+	if err != nil || !slices.Contains(b.Declined, "k1") {
+		t.Fatalf("meta not read from its backup: %+v %v", b, err)
 	}
 }
 
@@ -213,5 +237,141 @@ func TestDismissedNotProposedAgain(t *testing.T) {
 	}
 	if len(f.Dismissed) != 2 {
 		t.Fatalf("dismissed: %q", f.Dismissed)
+	}
+}
+
+// Some memories to review, kept or archived at once (RealZeroP27 on X):
+// the ones named change in one write as Edit changes one, an archived
+// candidate is not proposed again, an id no longer there is passed over,
+// and a status that isn't one changes none of them.
+func TestSetStatusOfSome(t *testing.T) {
+	fresh(t)
+	cand := Candidate
+	propose := func(text string) *Memory {
+		t.Helper()
+		k, s := Preference, Global
+		m, _, err := Save(Input{Text: &text, Kind: &k, Scope: &s, Status: &cand}, FromInferred, &Source{Agent: "codex"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	a, b, c, d := propose("Prefers pnpm."), propose("Ships on Fridays."), propose("Answers in Chinese."), propose("Runs tests on mote.")
+	status := func(id string) string {
+		t.Helper()
+		m, err := Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.Status
+	}
+
+	if n, err := SetStatus(Active, a.ID, b.ID, "m_gone"); err != nil || n != 2 {
+		t.Fatalf("kept %d, %v", n, err)
+	}
+	if status(a.ID) != Active || status(b.ID) != Active || status(c.ID) != Candidate || status(d.ID) != Candidate {
+		t.Fatalf("after keeping two: %s %s %s %s", status(a.ID), status(b.ID), status(c.ID), status(d.ID))
+	}
+	if hits, _ := Search(Query{Text: "pnpm"}); len(hits) != 1 {
+		t.Fatalf("a kept memory isn't searched: %+v", hits)
+	}
+
+	if n, err := SetStatus("gone", c.ID, d.ID); err == nil || n != 0 {
+		t.Fatalf("a bad status: %d, %v", n, err)
+	}
+	if status(c.ID) != Candidate || status(d.ID) != Candidate {
+		t.Fatal("a bad status changed a memory")
+	}
+
+	if n, err := SetStatus(Archived, c.ID, d.ID); err != nil || n != 2 {
+		t.Fatalf("archived %d, %v", n, err)
+	}
+	if status(c.ID) != Archived || status(d.ID) != Archived {
+		t.Fatal("not archived")
+	}
+	if m := propose("answers in chinese"); m != nil {
+		t.Fatalf("archived, then proposed again: %+v", m)
+	}
+
+	if _, err := SetStatus(Active, "m_gone", "m_none"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("none of them there: %v", err)
+	}
+}
+
+// A new memory with no scope holds everywhere when it says who the user
+// is or how they want things, else in its project; with no project,
+// everywhere (#8188). memory_save, memdistill and the Memory tab's Add
+// all take this rule.
+func TestDefaultScopeByKind(t *testing.T) {
+	if !slices.Equal(GlobalKinds, []string{Profile, Preference, Rule}) {
+		t.Fatalf("GlobalKinds %v: memory_save's description names profile, preference and rule", GlobalKinds)
+	}
+	p := &Project{Key: "github.com/yetone/magpie"}
+	for _, k := range Kinds {
+		want := "project:github.com/yetone/magpie"
+		if k == Profile || k == Preference || k == Rule {
+			want = Global
+		}
+		if got := DefaultScope(k, p); got != want {
+			t.Errorf("%s in a project: %s, want %s", k, got, want)
+		}
+		if got := DefaultScope(k, nil); got != Global {
+			t.Errorf("%s with no project: %s", k, got)
+		}
+	}
+}
+
+// A distilled memory waiting To review is in use once a second
+// conversation proposes it too, in other words' case and spacing (norm),
+// and not before: the same conversation read again confirms nothing. Two
+// conversations proposing a text the user
+// threw away, or one set aside, bring nothing back (#8712).
+func TestSecondConversationConfirms(t *testing.T) {
+	fresh(t)
+	cand := Candidate
+	propose := func(text, session string) (*Memory, bool) {
+		t.Helper()
+		k, scope := Preference, Global
+		m, added, err := Save(Input{Text: &text, Kind: &k, Scope: &scope, Status: &cand}, FromInferred, &Source{Agent: "codex", Session: session}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m, added
+	}
+	a, added := propose("Uses pnpm for now.", "s1")
+	if !added || a.Status != Candidate {
+		t.Fatalf("first proposal: %+v %v", a, added)
+	}
+	// the same conversation, read again once it went on
+	if m, added := propose("uses pnpm for now", "s1"); added || m.ID != a.ID || m.Status != Candidate || len(m.Sources) != 1 {
+		t.Fatalf("one conversation read twice: %+v %v", m, added)
+	}
+	m, added := propose("Uses  PNPM for now", "s2")
+	if added || m.ID != a.ID || m.Status != Active || m.Origin != FromInferred {
+		t.Fatalf("a second conversation: %+v %v", m, added)
+	}
+	if got, _ := Get(a.ID); got.Status != Active || got.Origin != FromInferred {
+		t.Fatalf("not in use as saved: %+v", got)
+	}
+
+	// thrown away, then proposed by two conversations: never back
+	b, _ := propose("Answers in Chinese.", "s1")
+	if err := Remove(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"s2", "s3"} {
+		if m, added := propose("Answers in Chinese.", s); added || m != nil {
+			t.Fatalf("deleted, then proposed by %s: %+v", s, m)
+		}
+	}
+	// set aside, then proposed by two conversations: stays aside
+	c, _ := propose("Runs tests on mote.", "s1")
+	if _, err := Forget(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"s2", "s3"} {
+		if m, added := propose("Runs tests on mote.", s); added || m == nil || m.ID != c.ID || m.Status != Archived {
+			t.Fatalf("set aside, then proposed by %s: %+v %v", s, m, added)
+		}
 	}
 }

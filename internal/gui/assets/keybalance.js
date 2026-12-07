@@ -1,10 +1,11 @@
 // A key's balance typed by hand (tenacious_eagle on Discord): for a key
 // whose vendor tells no balance magpie can read, the user types what the
-// vendor's page says is left, and magpie counts down from it by what its
-// own usage prices the calls it sends on the key (provider/
-// key_balance_own.go). Typing it again sets it anew. It may be typed in
+// vendor's page says is left, and magpie counts down from it by what it
+// prices the calls on the key, here and on the computers sharing usage
+// (provider/key_balance_own.go). Typing it again sets it anew. It may be typed in
 // yuan ("¥100", or picked beside the field, which starts at the balance's
-// own currency, else Settings' one), and may refill each month or week.
+// own currency, else Settings' one), and may refill each month, week or
+// day (Kelen_Yc on X).
 // Credit may come on top that expires on a day, in grants (promotional
 // credit twice, gone on two days: tenacious_eagle_96548), the one that
 // goes soonest spent first: the pill says how much of each is left and in
@@ -16,13 +17,16 @@ const moneyText = (v, cny) => (v < 0 ? "-" : "") + (cny ? "¥" : "$") + Math.abs
 // balanceAmount reads what was typed: an amount and whether it is in
 // yuan, a sign or a word saying which, else unit; null for none
 function balanceAmount(s, unit) {
-  let a = s.trim().toLowerCase(), cny = unit === "cny";
+  let a = s.trim().toLowerCase(), cny = unit === "cny", neg = false;
+  // a sign may come before the currency's: -$1.84, -¥5
+  if (/^[-−]\s*[^\d.\s]/.test(a)) { neg = true; a = a.slice(1).trim(); }
   const yuan = /^(¥|￥|cny|rmb)\s*|\s*(元|cny|rmb|yuan)$/g, usd = /^\$\s*|\s*usd$/g;
   if (yuan.test(a)) { a = a.replace(yuan, ""); cny = true; }
   else if (usd.test(a)) { a = a.replace(usd, ""); cny = false; }
   a = a.replace(/,/g, "").trim();
-  const n = Number(a);
-  return a && n >= 0 && n <= 1e6 ? { n, cny } : null;
+  const n = Number(a.replace(/^−/, "-")) * (neg ? -1 : 1);
+  // below 0 is a key the vendor let run past its balance
+  return a && Math.abs(n) <= 1e6 ? { n, cny } : null;
 }
 // dayOf: a day as the date it is here, 2026-12-31; dateText: one shown
 const dayOf = (d) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
@@ -37,7 +41,7 @@ function lastDay(s) {
 }
 const weekdayName = (d) => new Date(2026, 10, 1 + d).toLocaleDateString(intlLang(), { weekday: "long" }); // 2026-11-02 is a Monday
 function keyBalancePill(p, k) {
-  const b = k.balance, name = k.name || k.masked, cny = b?.currency === "cny";
+  const b = k.balance, name = keyShown(k), cny = b?.currency === "cny";
   const pill = el("button", "abal" + (b ? " set" : ""));
   pill.type = "button";
   pill.textContent = b ? t("≈{usd} left", { usd: b.left == null ? (cny ? "¥" : "$") + "…" : moneyText(b.left, cny) }) : t("Set balance");
@@ -57,7 +61,7 @@ function keyBalancePill(p, k) {
         set: moneyText(b.set, cny), when: new Date(b.from || b.at).toLocaleString(intlLang()),
         spent: moneyText(b.spent || 0, false) + (cny && b.rate ? " (" + moneyText((b.spent || 0) * b.rate, true) + ")" : ""),
       }),
-      b.left == null ? t("The dollar's rate in yuan isn't known yet, so what is left can't be counted") : "",
+      b.left == null ? t(b.spentUnknown ? "Some synced usage couldn't be read, so what is left can't be counted" : "The dollar's rate in yuan isn't known yet, so what is left can't be counted") : "",
       b.refill && b.next ? t("Refills to {set} on {when}", { set: moneyText(b.set, cny), when: new Date(b.next).toLocaleString(intlLang(), { dateStyle: "medium" }) }) : "",
       ...xs.map((x) => t("Of it, {left} of the {set} typed {when} is spent first and counts through {last}", { left: x.left == null ? "…" : moneyText(x.left, cny), set: moneyText(x.set, cny),
         when: new Date(x.at).toLocaleString(intlLang()), last: dateText(x.last) })),
@@ -68,6 +72,7 @@ function keyBalancePill(p, k) {
   const refill = (r) => accountAction("provider/keybalancerefill", { id: p.id, account: k.id, refill: r },
     !r ? t("{who} no longer refills", { who: name })
       : r.every === "week" ? t("{who} refills each {weekday}", { who: name, weekday: weekdayName(r.day) })
+      : r.every === "day" ? t("{who} refills each day", { who: name })
       : t("{who} refills on day {day} of each month", { who: name, day: r.day }));
   const expiring = (v) => accountAction("provider/keyexpiring", { id: p.id, account: k.id, expiring: v },
     !v ? t("{who} has no credit that expires", { who: name }) : t("{who} has {amount} that counts through {last}", { who: name, amount: moneyText(v.amount, cny), last: dateText(v.until) }));
@@ -129,7 +134,7 @@ function keyBalancePill(p, k) {
   const type = () => {
     const at = pill.parentNode;
     pillNumber(pill, b ? String(b.set) : "", "", "abal-in", "", (s) => balanceAmount(s, unit),
-      t("A balance is an amount from 0 to 1,000,000, in USD or in yuan (¥)"), null, set);
+      t("A balance is an amount from -1,000,000 to 1,000,000, in USD or in yuan (¥)"), null, set);
     const i = at?.querySelector(":scope > .abal-in");
     if (!i) return;
     const cur = el("button", "abal-cur"), save = i.onblur;
@@ -166,8 +171,16 @@ function keyBalancePill(p, k) {
     i.after(cur);
   };
   const day = (s) => { const n = Number(s.trim()); return Number.isInteger(n) && n >= 1 && n <= 31 ? n : null; };
-  const monthly = () => pillNumber(pill, String(b.refill?.every === "month" ? b.refill.day : 1), "1–31", "abal-in", t("Refill day of the month"), day,
-    t("A day of the month is a whole number from 1 to 31"), b.refill?.every === "month" ? b.refill.day : null, (d) => refill({ every: "month", day: d }));
+  // the day typed between words that say it is the month's (feng on
+  // Discord): "Day [1] of each month", "每月 [1] 日", in each language's
+  // own order
+  const monthly = () => {
+    const box = el("span", "abal-day"), slot = el("span"), [before, after] = t("Day {day} of each month").split("{day}");
+    box.append(...before.trim() ? [el("span", "abal-day-w", before.trim())] : [], slot, ...after.trim() ? [el("span", "abal-day-w", after.trim())] : []);
+    pill.replaceWith(box);
+    pillNumber(slot, String(b.refill?.every === "month" ? b.refill.day : 1), "1–31", "abal-in abal-dn", t("Refill day of the month"), day,
+      t("A day of the month is a whole number from 1 to 31"), b.refill?.every === "month" ? b.refill.day : null, (d) => refill({ every: "month", day: d }));
+  };
   const weekly = () => openProtoMenu(pill, [1, 2, 3, 4, 5, 6, 7].map((d) => ({ v: d, name: weekdayName(d), literalName: true, note: "" })),
     b.refill?.every === "week" ? b.refill.day : 0, (d) => refill({ every: "week", day: d }), "Refills on", "sess-menu");
   pill.onclick = (e) => {
@@ -184,9 +197,11 @@ function keyBalancePill(p, k) {
       ...xs.length > 1 || b.expired ? [{ v: "noexp", name: "No credit that expires", note: "" }] : [],
       { v: "month", name: "Refills each month…", note: "" },
       { v: "week", name: "Refills each week…", note: "" },
+      { v: "day", name: "Refills each day", note: "" },
       { v: "never", name: "Never refills", note: "" },
       { v: "off", name: "No balance", note: "" },
     ], b.refill?.every || "never", (v) => v === "off" ? set(null) : v === "exp" ? credit() : v === "noexp" ? expiring(null) : v === "month" ? monthly() : v === "week" ? weekly()
+      : v === "day" ? refill({ every: "day", day: 0 })
       : v === "never" ? b.refill && refill(null) : v[0] === "x" ? unexpiring(xs[+v.slice(1)]) : type(), "Balance", "sess-menu");
     // a grant that goes within a week says so in amber, as on the pill
     const items = protoMenu?.box.querySelectorAll(".pm-item");

@@ -31,6 +31,10 @@ type fakePeer struct {
 	// accounts (#1981): it answers everything but the key's own limit
 	// with 403 gateway_key_held.
 	held bool
+	// version, when set, is told at GET / to any key, as every magpie
+	// answers there; an old magpie's (0.1.600) has neither the limit nor
+	// the cards to tell
+	version string
 }
 
 // peerCards are the cards the remote has, without its keys' own.
@@ -47,6 +51,10 @@ func peerCards(cs []SubscriptionQuota) []SubscriptionQuota {
 func (f *fakePeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.Lock()
 	defer f.Unlock()
+	if r.Method+" "+r.URL.Path == "GET /" && f.version != "" {
+		json.NewEncoder(w).Encode(map[string]any{"name": "magpie", "version": f.version})
+		return
+	}
 	if r.URL.Path == RemoteKeyLimitPath && f.status == 0 {
 		f.limitAsks++
 		if f.limits == nil {
@@ -67,6 +75,10 @@ func (f *fakePeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.status != 0 {
 		w.WriteHeader(f.status)
+		if f.status == http.StatusForbidden {
+			// the gateway's own word for a magpie that isn't shared
+			w.Write([]byte(`{"error":{"message":"magpie's quotas are told to another machine only when magpie is shared on the local network (Settings → Network and sharing → Share on local network) and the request carries its API key"}}`))
+		}
 		return
 	}
 	if f.held {
@@ -131,7 +143,7 @@ func TestRemoteMagpieCards(t *testing.T) {
 		return nil
 	}
 	c := find(subs, "office/codex")
-	if c == nil || c.Name != "Codex · Office" || c.From != "Office" || c.User != "a@x.com" || c.Icon != "codex" || len(c.Windows) != 1 || c.Windows[0].Used != 40 {
+	if c == nil || c.Name != "ChatGPT · Office" || c.From != "Office" || c.User != "a@x.com" || c.Icon != "codex" || len(c.Windows) != 1 || c.Windows[0].Used != 40 {
 		t.Fatalf("subscription card: %+v", c)
 	}
 	// a Codex reset is used there when pressed here (#3850); a check-in
@@ -224,7 +236,7 @@ func TestRemoteMagpieUnreachable(t *testing.T) {
 	}
 	ForgetRemoteCardsForTest()
 	peer.Lock()
-	peer.status = http.StatusNotFound
+	peer.status, peer.version = http.StatusNotFound, "0.1.600"
 	peer.Unlock()
 	if cs := peerCards(RemoteCards(ctx)); len(cs) != 1 || cs[0].Error != errRemoteNoShare {
 		t.Errorf("an old magpie: %+v", cs)
@@ -288,6 +300,8 @@ func TestKeptQuotaReportAsksNobody(t *testing.T) {
 		c.Unlock()
 	})
 	qs := KeptQuotaReport(time.Now())
+	// a ChatGPT card's image row (#6160, WithImageLane) is made from what
+	// the gateway remembers, not read: here nothing, so there is none
 	if len(qs) != 1 || qs[0].Provider != "codex" || qs[0].Kind != "subscription" || len(qs[0].Windows) != 1 || qs[0].Windows[0].Used != 62 || qs[0].Windows[0].ResetsAt == nil {
 		t.Fatalf("report: %+v", qs)
 	}
@@ -401,7 +415,7 @@ func TestRemoteMagpieKeyLimits(t *testing.T) {
 	// a magpie too old to tell a key its limit
 	ForgetRemoteCardsForTest()
 	peer.Lock()
-	peer.status, peer.limits = 0, nil
+	peer.status, peer.limits, peer.version = 0, nil, "0.1.600"
 	peer.Unlock()
 	ks = keyCards(RemoteCards(ctx))
 	if len(ks) != 2 {
@@ -595,5 +609,182 @@ func TestRemoteMagpieRefreshWaitedFor(t *testing.T) {
 	}
 	if got == nil || got.Error != "" || len(got.Windows) != 1 || got.Windows[0].Used != 45 {
 		t.Fatalf("after the remote's refresh of every card: %+v", got)
+	}
+}
+
+// X on 0.1.3678: three magpies each other's Remote (A → B → C → A). A's
+// Remote B was enabled for one local model, and still told Kiro and
+// Codex, by B/kiro and B/C/A/B/C/kiro, the same account read at different
+// hours. A card is shown for the providers the Remote is enabled for, a
+// card whose way repeats a magpie is neither kept nor told, and one
+// account's copies are the newest complete reading.
+func TestRemoteCardsFollowEnabledModelsAndDedupe(t *testing.T) {
+	old, fresh := time.Now().Add(-5*time.Hour), time.Now().Add(-time.Minute)
+	peer := &fakePeer{cards: []SubscriptionQuota{
+		{Provider: "kiro", Name: "Kiro", Kind: "subscription", User: "k@x.com", Via: []string{"c", "b"}, ReadAt: &old, Windows: []QuotaWindow{{Name: "credits", Used: 10}}},
+		{Provider: "c/kiro", Name: "Kiro · C", Kind: "subscription", User: "k@x.com", Via: []string{"c", "b"}, ReadAt: &fresh, Windows: []QuotaWindow{{Name: "credits", Used: 30}}},
+		{Provider: "codex", Name: "Codex", Kind: "subscription", User: "a@x.com", Via: []string{"b"}, Windows: []QuotaWindow{{Name: "5h", Used: 40}}},
+		{Provider: "c/a/b/c/zed", Name: "Zed", Kind: "subscription", User: "z@x.com", Via: []string{"a", "b", "c", "a2", "b", "c"}, Windows: []QuotaWindow{{Name: "credits", Used: 99}}},
+	}}
+	remoteQuotaHome(t, peer)
+	ctx := context.Background()
+	// before the list is read, nothing says what the remote is enabled for
+	got := map[string]SubscriptionQuota{}
+	for _, q := range RemoteCards(ctx) {
+		if q.Kind == "subscription" {
+			got[q.Provider] = q
+		}
+	}
+	if len(got) != 2 || got["office/c/kiro"].Windows[0].Used != 30 || got["office/codex"].Name == "" {
+		t.Fatalf("one Kiro, the newest, and Codex: %+v", got)
+	}
+	for _, q := range got {
+		if len(q.Via) > 3 {
+			t.Errorf("a card that went round was kept: %+v", q)
+		}
+	}
+	// enabled for one model of the remote's own Codex alone
+	list := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"object":"list","data":[{"id":"codex/gpt-6","object":"model","owned_by":"codex","magpie_via":["b"]},{"id":"kiro/claude","object":"model","owned_by":"kiro","magpie_via":["b"]}]}`))
+	}))
+	defer list.Close()
+	p, err := Find("office")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerURL, anth := p.Chat, p.Anthropic
+	p.Chat, p.Anthropic = list.URL, list.URL
+	p.Models = []string{"codex/gpt-6"}
+	if err := Save(*p); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = Find("office")
+	if _, err := p.Fetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p.Chat, p.Anthropic = peerURL, anth
+	if err := Save(*p); err != nil {
+		t.Fatal(err)
+	}
+	ForgetRemoteCardsForTest()
+	got = map[string]SubscriptionQuota{}
+	for _, q := range RemoteCards(ctx) {
+		if q.Kind == "subscription" {
+			got[q.Provider] = q
+		}
+	}
+	if _, ok := got["office/codex"]; !ok || len(got) != 1 {
+		t.Fatalf("a Remote enabled for Codex alone tells Codex alone: %+v", got)
+	}
+	for _, q := range CachedCards(time.Now()) {
+		if strings.Contains(q.Provider, "kiro") {
+			t.Errorf("a card of a provider the Remote isn't enabled for is passed on: %+v", q)
+		}
+	}
+}
+
+// @748975219 on X (0.1.3771): with only relay/strata/model enabled, the
+// cards of relay/kiro and relay/codex still passed, as only the first part
+// of the card's id was compared.
+func TestRemoteCardWantedByWholePath(t *testing.T) {
+	cases := []struct {
+		name string
+		ids  []string
+		yes  []string
+		no   []string
+	}{
+		{"two levels", []string{"relay/strata/m"}, []string{"relay/strata", "relay"}, []string{"relay/kiro", "relay/codex", "kiro", "relay/strata/x"}},
+		{"three levels", []string{"a/b/c/m"}, []string{"a/b/c", "a/b", "a"}, []string{"a/b/d", "a/x", "a/b/c/d", "b"}},
+		{"not at a boundary", []string{"relay/kiro/m"}, []string{"relay/kiro"}, []string{"relay/kir", "relay/kiro2", "relay/kiroo", "rel"}},
+		{"prefix of the other way", []string{"relay/kir/m"}, []string{"relay/kir"}, []string{"relay/kiro"}},
+		{"several", []string{"relay/strata/m", "relay/kiro/n"}, []string{"relay/strata", "relay/kiro"}, []string{"relay/codex"}},
+		{"one level", []string{"kiro/m"}, []string{"kiro"}, []string{"codex", "kiro/x"}},
+		{"unknown provider", []string{"m"}, []string{"anything", "a/b"}, nil},
+	}
+	for _, c := range cases {
+		w := cardWantedFor(c.ids)
+		for _, id := range c.yes {
+			if !w(id) {
+				t.Errorf("%s: %v should tell %q", c.name, c.ids, id)
+			}
+		}
+		for _, id := range c.no {
+			if w(id) {
+				t.Errorf("%s: %v should not tell %q", c.name, c.ids, id)
+			}
+		}
+	}
+}
+
+// A user on X (0.1.3929): a Remote magpie added for the Usage page's
+// quotas, with Select none (no model of it served), showed the remote's
+// cards before cfd49e36a and none after, as no card was wanted of a
+// provider with no enabled model. Select none still reads and shows usage.
+func TestRemoteSelectNoneStillShowsItsCards(t *testing.T) {
+	peer := &fakePeer{cards: []SubscriptionQuota{
+		{Provider: "kiro", Name: "Kiro", Kind: "subscription", User: "k@x.com", Windows: []QuotaWindow{{Name: "credits", Used: 10}}},
+		{Provider: "codex", Name: "Codex", Kind: "subscription", User: "a@x.com", Windows: []QuotaWindow{{Name: "5h", Used: 40}}},
+	}}
+	remoteQuotaHome(t, peer)
+	p, err := Find("office")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.NoModels, p.Models = true, nil
+	if err := Save(*p); err != nil {
+		t.Fatal(err)
+	}
+	ForgetRemoteCardsForTest()
+	got := map[string]bool{}
+	for _, q := range RemoteCards(context.Background()) {
+		if q.Kind == "subscription" && q.Error == "" {
+			got[q.Provider] = true
+		}
+	}
+	if !got["office/kiro"] || !got["office/codex"] {
+		t.Fatalf("a Remote set to serve no model still tells its cards: %v", got)
+	}
+}
+
+// fcooji on X (0.1.3959): Claude Code set to usage only on the remote lists
+// no Claude model there, so a Remote with nothing picked here (exposing
+// whatever the remote lists) dropped Claude's card. Only picks narrow cards.
+func TestRemoteUsageOnlyProviderStillShowsItsCard(t *testing.T) {
+	peer := &fakePeer{cards: []SubscriptionQuota{
+		{Provider: "claude", Name: "Claude", Kind: "subscription", User: "c@x.com", Windows: []QuotaWindow{{Name: "5h", Used: 20}}},
+		{Provider: "codex", Name: "Codex", Kind: "subscription", User: "a@x.com", Windows: []QuotaWindow{{Name: "5h", Used: 40}}},
+	}}
+	remoteQuotaHome(t, peer)
+	list := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"object":"list","data":[{"id":"codex/gpt-6","object":"model","owned_by":"codex"}]}`))
+	}))
+	defer list.Close()
+	ctx := context.Background()
+	p, err := Find("office")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerURL, anth := p.Chat, p.Anthropic
+	p.Chat, p.Anthropic = list.URL, list.URL
+	if err := Save(*p); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = Find("office")
+	if _, err := p.Fetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p.Chat, p.Anthropic = peerURL, anth
+	if err := Save(*p); err != nil {
+		t.Fatal(err)
+	}
+	ForgetRemoteCardsForTest()
+	got := map[string]bool{}
+	for _, q := range RemoteCards(ctx) {
+		if q.Kind == "subscription" && q.Error == "" {
+			got[q.Provider] = true
+		}
+	}
+	if !got["office/claude"] || !got["office/codex"] {
+		t.Fatalf("nothing picked: every card of the remote is told: %v", got)
 	}
 }

@@ -45,6 +45,11 @@ func coldSpans(since, cut time.Time, sets [3][]*rowChunk, fn func(from, to time.
 		}
 	}
 	from := since
+	// the oldest row's day in the cut's zone: a row's time keeps the zone
+	// it was written in (a reported call's "t", a session file's, in UTC),
+	// and its day there can be the one after, which began after the row
+	// (#8000)
+	oldest = oldest.In(cut.Location())
 	if oldest.IsZero() {
 		from = cut
 	} else if day := time.Date(oldest.Year(), oldest.Month(), oldest.Day(), 0, 0, 0, 0, cut.Location()); from.Before(day) {
@@ -188,6 +193,7 @@ func (b *blockPricer) alone() *blockPricer {
 // none. A named chunk's is kept by its serial: the page, the heatmap and
 // Codex's effort each ask it of every chunk.
 func chunkFirsts(sets [3][]*rowChunk) func(*rowChunk) time.Time {
+	derivedUsed()
 	firsts.Lock()
 	firsts.turn++
 	turn := firsts.turn

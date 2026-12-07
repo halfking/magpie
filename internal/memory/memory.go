@@ -7,31 +7,21 @@
 // user picks are also given a digest of it in their instructions
 // (library/instructions.go). The Library's Memory tab lists and edits it.
 //
-// It is memory.json in magpie's config folder: one writer at a time across
-// magpies (filelock), written through a temp file, the last good
-// generation kept beside it, and a file that can't be read is unknown,
-// never empty, so nothing is written over it.
+// It is a folder of Markdown files in magpie's config folder, one a memory
+// (store.go): one writer at a time across magpies (filelock), a change to
+// several written all or none (a journal), and a file that can't be read
+// is unknown, never empty, so nothing is written over it.
 package memory
 
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
-
-	"github.com/yetone/magpie/internal/appdir"
-	"github.com/yetone/magpie/internal/edit"
-	"github.com/yetone/magpie/internal/filelock"
-	"github.com/yetone/magpie/internal/lastgood"
 )
 
 // The kinds of memory. A kind decides how long a memory stays true and
@@ -69,6 +59,22 @@ const (
 // "project:" and its key (ProjectOf), an agent's "agent:" and its id.
 const Global = "global"
 
+// GlobalKinds are the kinds a new memory with no scope given holds
+// everywhere: who the user is and how they want things. The others hold
+// in the project they were saved in. memory_save, memdistill and the
+// Memory tab's Add (from /api/memory) all default this way (#8188).
+var GlobalKinds = []string{Profile, Preference, Rule}
+
+// DefaultScope is where a new memory of kind goes when no scope is given:
+// everywhere for GlobalKinds, else p's scope. With no project it holds
+// everywhere.
+func DefaultScope(kind string, p *Project) string {
+	if s := ScopeOf(p); s != "" && !slices.Contains(GlobalKinds, kind) {
+		return s
+	}
+	return Global
+}
+
 // MaxText is the longest a memory's text may be: one fact, not a document.
 const MaxText = 2000
 
@@ -88,19 +94,56 @@ type Memory struct {
 	Sources      []Source  `json:"sources,omitempty"`
 	Created      time.Time `json:"created"`
 	Updated      time.Time `json:"updated"`
+	// Edited is when the user last changed it (Edit by the user, Save
+	// of what they typed): a change made then is theirs, which a sync
+	// from another computer tells apart from an agent's or a tidy's
+	// (Combine)
+	Edited time.Time `json:"edited,omitzero"`
 	// Used is when a search last returned it, Uses how many times
 	Used time.Time `json:"used,omitzero"`
 	Uses int       `json:"uses,omitempty"`
+	// Reinforced are the local days (2006-01-02) something confirmed it:
+	// a search returned it, the same text was saved again, another
+	// conversation said it, the tidy kept it (reinforce.go). Prior is the
+	// count it started from when days were first kept, as of PriorAt
+	Reinforced []string  `json:"reinforced,omitempty"`
+	Prior      int       `json:"prior,omitempty"`
+	PriorAt    time.Time `json:"priorAt,omitzero"`
+	// Skill is the Library skill this procedure was made (MadeSkill)
+	Skill string `json:"skill,omitempty"`
 }
 
 // Source is where a memory was said or found.
 type Source struct {
-	Agent   string    `json:"agent,omitempty"`
-	Session string    `json:"session,omitempty"`
-	Dir     string    `json:"dir,omitempty"`  // the folder the agent worked in
-	File    string    `json:"file,omitempty"` // an imported memory's file
-	Quote   string    `json:"quote,omitempty"`
-	At      time.Time `json:"at"`
+	Agent   string `json:"agent,omitempty"`
+	Session string `json:"session,omitempty"`
+	Dir     string `json:"dir,omitempty"`  // the folder the agent worked in
+	File    string `json:"file,omitempty"` // an imported memory's file
+	Quote   string `json:"quote,omitempty"`
+	// By is what wrote the words it rests on when a program did, not the
+	// user: the agent's own word for what drove the session (a headless
+	// run, a scheduled or another session's turn, sessions.Part.By). ""
+	// is the user, or not known (#9006)
+	By string    `json:"by,omitempty"`
+	At time.Time `json:"at"`
+}
+
+// Automated is the tag of a memory found in what a program wrote, not the
+// user (Source.By), so the Memory tab's search finds every one (#9006).
+const Automated = "automated"
+
+// Driven says every source of m that says who wrote it was a program:
+// one the user said too, or with no source, isn't.
+func Driven(m *Memory) bool {
+	if len(m.Sources) == 0 {
+		return false
+	}
+	for _, s := range m.Sources {
+		if s.By == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // Project is a project memories are kept for: a git repository by its
@@ -111,7 +154,7 @@ type Project struct {
 	Roots []string `json:"roots,omitempty"`
 }
 
-// file is memory.json.
+// file is all of memory as read from Dir (store.go).
 type file struct {
 	Version  int                 `json:"version"`
 	Memories []*Memory           `json:"memories"`
@@ -120,12 +163,37 @@ type file struct {
 	// published (Publish): what the agents' instructions are given, which
 	// changes only when the user changes memory or once a day, so an
 	// agent's save doesn't rewrite every agent's instructions mid-session
-	Digest    map[string]string `json:"digest,omitempty"`
-	Published time.Time         `json:"published,omitzero"`
+	Digest map[string]string `json:"digest,omitempty"`
+	// DigestFor is, for an agent with memories of its own, every part of
+	// its digest as published: its own memories take room the others
+	// had (fit), so its parts differ from Digest's
+	DigestFor   map[string]map[string]string `json:"digestFor,omitempty"`
+	DigestNoWhy bool                         `json:"digestNoWhy,omitempty"`
+	Published   time.Time                    `json:"published,omitzero"`
 	// Dismissed are the texts (norm) of memories distilled from
 	// conversations that the user deleted or archived, the last
 	// maxDismissed: never proposed again
 	Dismissed []string `json:"dismissed,omitempty"`
+	// Removed is when each memory deleted for good was deleted, kept
+	// keepRemoved: a sync doesn't bring it back from a computer that
+	// still has it (Combine)
+	Removed map[string]time.Time `json:"removed,omitempty"`
+	// Declined are the suggestions the user turned down (Suggest), by
+	// key, the last maxDeclined
+	Declined []string `json:"declined,omitempty"`
+
+	// what read found on disk, for write to change only what changed
+	// (store.go): each memory file's hash as read, the ids whose file
+	// can't be read (never written over nor removed), the hashes magpie
+	// last wrote (written: another is the user's edit), and meta.json's
+	// bytes
+	seen    map[string]string
+	broken  map[string]bool
+	written map[string]string
+	metaB   []byte
+	// counts are what this change does, counted once it is written
+	// (stats.go)
+	counts *Day
 }
 
 // maxDismissed is how many dismissed texts are kept.
@@ -147,73 +215,11 @@ func dismiss(f *file, m *Memory) {
 	}
 }
 
-// Path is memory.json; a variable for tests.
-var Path = func() string { return appdir.Join(appdir.Config(), "memory.json") }
-
-var (
-	mu = filelock.Mutex{Path: func() string { return Path() + ".lock" }}
-	// now is the clock; a variable for tests
-	now = time.Now
-)
+// now is the clock; a variable for tests
+var now = time.Now
 
 // ErrNotFound is a memory id that isn't there.
 var ErrNotFound = errors.New("no memory with that id")
-
-// read reads memory.json: empty when it isn't there, an error when it is
-// and can't be read.
-func read() (*file, error) {
-	f := &file{Version: 1}
-	b, err := lastgood.Read(Path(), lastgood.Into[file])
-	if errors.Is(err, fs.ErrNotExist) {
-		return f, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(b, f); err != nil {
-		return nil, err
-	}
-	f.Memories = slices.DeleteFunc(f.Memories, func(m *Memory) bool { return m == nil || m.ID == "" })
-	return f, nil
-}
-
-func write(f *file) error {
-	p := Path()
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	if err := lastgood.Keep(p, lastgood.Into[file], 0o600); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(f, "", "  ")
-	if err != nil {
-		return err
-	}
-	return edit.WriteAtomic(p, b)
-}
-
-// change reads memory.json, lets fn change it and writes it, one magpie
-// at a time. A file that can't be read is never written over.
-func change(fn func(f *file) error) error {
-	mu.Lock()
-	defer mu.Unlock()
-	f, err := read()
-	if err != nil {
-		return err
-	}
-	if err := fn(f); err != nil {
-		return err
-	}
-	return write(f)
-}
-
-// view reads memory.json under the lock, for a read that is consistent
-// with the last write.
-func view() (*file, error) {
-	mu.Lock()
-	defer mu.Unlock()
-	return read()
-}
 
 // All is every memory, in every state, newest change first, and the
 // projects they are kept for.
@@ -353,10 +359,15 @@ func norm(s string) string {
 //
 // One distilled from a conversation (FromInferred) is not added when the
 // user threw the same text away before (dismissed), or set it aside in
-// that scope: m is nil then, or the one set aside, and added false.
+// that scope: m is nil then, or the one set aside, and added false. One
+// that is waiting To review, distilled, gets the source once a session
+// (Confirms), and is in use once Confirms sessions proposed it (#8712).
 func Save(in Input, origin string, src *Source, proj *Project) (m *Memory, added bool, err error) {
-	t := now().UTC()
+	t := now()
 	m = &Memory{Kind: Fact, Scope: Global, Origin: origin, Status: Active, Created: t, Updated: t}
+	if origin == FromUser {
+		m.Edited = t
+	}
 	apply(m, in)
 	if err := check(m); err != nil {
 		return nil, false, err
@@ -403,13 +414,36 @@ func Save(in Input, origin string, src *Source, proj *Project) (m *Memory, added
 			if o.Status == Candidate && m.Status == Active {
 				o.Status = Active
 			}
+			again := false
+			if origin == FromInferred && o.Origin == FromInferred {
+				// a session read again proposes what it did before: one
+				// source a session, so it confirms nothing by itself
+				n := len(m.Sources)
+				m.Sources = slices.DeleteFunc(m.Sources, func(s Source) bool { return fromSession(o.Sources, s) })
+				again = n > 0 && len(m.Sources) == 0
+			}
+			if !again {
+				// said again: the same text saved, or another
+				// conversation confirming it
+				reinforce(o, t)
+			}
 			o.Sources = keepSources(append(o.Sources, m.Sources...))
+			tagDriven(o)
+			if origin == FromInferred && o.Origin == FromInferred && o.Status == Candidate && sessionsOf(o.Sources) >= Confirms {
+				o.Status = Active
+			}
 			o.Updated = t
+			if origin == FromUser {
+				o.Edited = t
+			}
 			m = o
+			f.tally().Updated++
 			return nil
 		}
 		m.ID = newID()
+		tagDriven(m)
 		f.Memories = append(f.Memories, m)
+		f.tally().created(origin)
 		added = true
 		return nil
 	})
@@ -420,6 +454,30 @@ func Save(in Input, origin string, src *Source, proj *Project) (m *Memory, added
 		return nil, false, err
 	}
 	return m, added, nil
+}
+
+// Confirms is how many conversations must propose a distilled memory for
+// it to be in use without the user keeping it: a second one saying the
+// same is what tells a fact from one remark (#8712).
+const Confirms = 2
+
+// fromSession says s is from a session one of ss is from.
+func fromSession(ss []Source, s Source) bool {
+	if s.Session == "" {
+		return false
+	}
+	return slices.ContainsFunc(ss, func(o Source) bool { return o.Agent == s.Agent && o.Session == s.Session })
+}
+
+// sessionsOf counts the sessions ss come from.
+func sessionsOf(ss []Source) int {
+	seen := map[string]bool{}
+	for _, s := range ss {
+		if s.Session != "" {
+			seen[s.Agent+"/"+s.Session] = true
+		}
+	}
+	return len(seen)
 }
 
 // errSkip ends a change without writing it.
@@ -473,23 +531,75 @@ func Edit(id string, in Input, byUser bool) (*Memory, error) {
 		if m == nil {
 			return ErrNotFound
 		}
-		c := *m
-		apply(&c, in)
-		if err := check(&c); err != nil {
-			return err
-		}
-		if byUser && c.Status == Archived && m.Status != Archived {
-			dismiss(f, m)
-		}
-		if byUser && (in.Text != nil || in.Kind != nil || in.Scope != nil || in.Why != nil) {
-			c.Origin = FromUser
-		}
-		c.Updated = now().UTC()
-		*m = c
 		out = m
-		return nil
+		return editIn(f, m, in, byUser)
 	})
 	return out, err
+}
+
+// editIn applies in to m, held in f, as Edit does.
+func editIn(f *file, m *Memory, in Input, byUser bool) error {
+	c := *m
+	apply(&c, in)
+	if err := check(&c); err != nil {
+		return err
+	}
+	if byUser && c.Status == Archived && m.Status != Archived {
+		dismiss(f, m)
+	}
+	if byUser && (in.Text != nil || in.Kind != nil || in.Scope != nil || in.Why != nil) {
+		c.Origin = FromUser
+	}
+	if !live(&c) {
+		f.leaves(m, map[bool]string{true: ByYou, false: ByAgent}[byUser])
+	}
+	if c.Text != m.Text || c.Kind != m.Kind || c.Scope != m.Scope || c.Why != m.Why || c.Pinned != m.Pinned || !slices.Equal(c.Tags, m.Tags) {
+		f.tally().Updated++
+	}
+	c.Updated = now()
+	if byUser {
+		c.Edited = c.Updated
+	}
+	*m = c
+	return nil
+}
+
+// SetStatus gives the user's status to the memories with ids, in one
+// write: those to review kept at once, or archived or brought back, as
+// Edit would one by one (RealZeroP27 on X). An id no longer there is
+// passed over; n is how many were changed, and none found is ErrNotFound.
+// A status that isn't one changes nothing.
+func SetStatus(status string, ids ...string) (n int, err error) {
+	picked := setOf(ids)
+	err = change(func(f *file) error {
+		for _, m := range f.Memories {
+			if !picked[m.ID] {
+				continue
+			}
+			if err := editIn(f, m, Input{Status: &status}, true); err != nil {
+				return err
+			}
+			n++
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		n = 0
+	}
+	return n, err
+}
+
+// setOf is ids as a set: the Memory tab's Select sends every memory
+// listed, and a list scanned once a memory took 18,750 × 18,750 compares.
+func setOf(ids []string) map[string]bool {
+	s := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		s[id] = true
+	}
+	return s
 }
 
 // Forget sets the memory with id aside (archived): out of searches and
@@ -501,11 +611,14 @@ func Forget(id string) (*Memory, error) {
 
 // Remove deletes the memories with ids for good.
 func Remove(ids ...string) error {
+	picked := setOf(ids)
 	return change(func(f *file) error {
 		n := len(f.Memories)
 		f.Memories = slices.DeleteFunc(f.Memories, func(m *Memory) bool {
-			if slices.Contains(ids, m.ID) {
+			if picked[m.ID] {
+				f.leaves(m, ByYou)
 				dismiss(f, m)
+				removed(f, m.ID)
 				return true
 			}
 			return false
@@ -523,7 +636,7 @@ func touch(ids []string) {
 	if len(ids) == 0 {
 		return
 	}
-	t := now().UTC()
+	t := now()
 	f, err := view()
 	if err != nil {
 		return
@@ -541,6 +654,7 @@ func touch(ids []string) {
 	change(func(f *file) error {
 		for _, m := range f.Memories {
 			if slices.Contains(ids, m.ID) && t.Sub(m.Used) > time.Minute {
+				reinforce(m, t)
 				m.Used = t
 				m.Uses++
 			}
@@ -549,41 +663,48 @@ func touch(ids []string) {
 	})
 }
 
-// Modified is memory.json's modification time, zero when it isn't there:
-// for a reader to tell whether it changed.
-func Modified() time.Time {
-	st, err := os.Stat(Path())
-	if err != nil {
-		return time.Time{}
+// tagDriven tags m Automated when a program wrote every source of it
+// (Driven), and says whether it did now.
+func tagDriven(m *Memory) bool {
+	if !Driven(m) || slices.Contains(m.Tags, Automated) {
+		return false
 	}
-	return st.ModTime()
+	m.Tags = append(m.Tags, Automated)
+	return true
 }
 
-// cache is memory.json as cached() last read it, and its modification time.
-var cache struct {
-	sync.Mutex
-	at time.Time
-	f  *file
-}
-
-// cached is memory.json as last read, read again when it changed: for the
-// digest, which a library sync reads for every agent.
-func cached() (*file, error) {
-	cache.Lock()
-	defer cache.Unlock()
-	st, err := os.Stat(Path())
-	if errors.Is(err, fs.ErrNotExist) {
-		return &file{Version: 1}, nil
+// MarkDriven gives the sources of memories found before a program's words
+// were told from the user's (#9006) what by says wrote them, in one write,
+// and tags Automated each memory every source of which a program wrote
+// (Driven), so the Memory tab's search lists them for the user to look
+// over. by is a lookup, not a read: it is called under memory's lock. It
+// changes nothing else: no scope, status or text, and not when the memory
+// was last changed, so what the user kept stays where they kept it. n is
+// how many were tagged.
+func MarkDriven(by func(Source) string) (n int, err error) {
+	err = change(func(f *file) error {
+		changed := false
+		for _, m := range f.Memories {
+			if m.Origin != FromInferred {
+				continue
+			}
+			for i := range m.Sources {
+				if m.Sources[i].By == "" {
+					m.Sources[i].By = by(m.Sources[i])
+					changed = changed || m.Sources[i].By != ""
+				}
+			}
+			if tagDriven(m) {
+				n++
+			}
+		}
+		if !changed && n == 0 {
+			return errSkip
+		}
+		return nil
+	})
+	if errors.Is(err, errSkip) {
+		err = nil
 	}
-	if err == nil && cache.f != nil && st.ModTime().Equal(cache.at) {
-		return cache.f, nil
-	}
-	f, err := read()
-	if err != nil {
-		return nil, err
-	}
-	if st != nil {
-		cache.at, cache.f = st.ModTime(), f
-	}
-	return f, nil
+	return n, err
 }

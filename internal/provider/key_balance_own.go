@@ -3,9 +3,9 @@ package provider
 // A key's balance typed by hand (tenacious_eagle on Discord): for a key
 // whose vendor tells no balance, at no Balance URL magpie knows or finds,
 // the user types what the vendor's own page says is left. The key's card
-// then shows that less what magpie's own usage prices the calls it sent
-// on the key since, marked as an estimate ("≈$12.34"). Typing the balance
-// again sets it anew, from then.
+// then shows that less what magpie prices the calls on the key since, on
+// this computer and on the others sharing usage (#8491), marked as an
+// estimate ("≈$12.34"). Typing the balance again sets it anew, from then.
 //
 // A balance the vendor tells always wins: a key with a balance source, or
 // whose relay's query is found (balance_probe.go), shows that, and the
@@ -16,8 +16,9 @@ package provider
 // learned (internal/fx, fetched behind the page and cached), and while it
 // has never learned one what is left is unknown, never counted at a guess.
 // It may refill (the same user: $10 a month from the 1st): at each refill,
-// at midnight local time on a day of the month or of the week, the amount
-// typed is whole again and the spend counted from then.
+// at midnight local time on a day of the month or of the week, or every
+// midnight (Kelen_Yc on X: a relay key with a daily allowance), the
+// amount typed is whole again and the spend counted from then.
 
 // It may have credit that expires on top of it (the same user: some
 // vendors split a balance into money that stays and credit good until a
@@ -118,7 +119,7 @@ func (b OwnBalance) Amount() (float64, string) {
 
 // Refill is when a balance typed is whole again: at midnight, local time,
 // on Day of each month (1–31, a month without that day on its last) or of
-// each week (1 Monday to 7 Sunday).
+// each week (1 Monday to 7 Sunday), or each day (Day 0).
 type Refill struct {
 	Every string `json:"every"`
 	Day   int    `json:"day"`
@@ -128,12 +129,16 @@ type Refill struct {
 const (
 	RefillMonth = "month"
 	RefillWeek  = "week"
+	RefillDay   = "day"
 )
 
 // Last is the last refill at or before now, in now's location.
 func (r Refill) Last(now time.Time) time.Time {
 	y, m, d := now.Date()
 	loc := now.Location()
+	if r.Every == RefillDay {
+		return time.Date(y, m, d, 0, 0, 0, 0, loc)
+	}
 	if r.Every == RefillWeek {
 		iso := (int(now.Weekday())+6)%7 + 1
 		return time.Date(y, m, d-(iso-r.Day+7)%7, 0, 0, 0, 0, loc)
@@ -149,6 +154,9 @@ func (r Refill) Last(now time.Time) time.Time {
 func (r Refill) Next(now time.Time) time.Time {
 	l := r.Last(now)
 	y, m, d := l.Date()
+	if r.Every == RefillDay {
+		return time.Date(y, m, d+1, 0, 0, 0, 0, l.Location())
+	}
 	if r.Every == RefillWeek {
 		return time.Date(y, m, d+7, 0, 0, 0, 0, l.Location())
 	}
@@ -167,14 +175,18 @@ func (r Refill) check() error {
 	switch {
 	case r.Every == RefillMonth && r.Day >= 1 && r.Day <= 31:
 	case r.Every == RefillWeek && r.Day >= 1 && r.Day <= 7:
+	case r.Every == RefillDay && r.Day == 0:
 	default:
-		return fmt.Errorf("a balance refills each month on a day from 1 to 31, or each week on a day from 1 (Monday) to 7 (Sunday), not %s %d", r.Every, r.Day)
+		return fmt.Errorf("a balance refills each month on a day from 1 to 31, each week on a day from 1 (Monday) to 7 (Sunday), or each day (day 0), not %s %d", r.Every, r.Day)
 	}
 	return nil
 }
 
-// String is r as the CLI takes and shows it: monthly:1, weekly:mon.
+// String is r as the CLI takes and shows it: monthly:1, weekly:mon, daily.
 func (r Refill) String() string {
+	if r.Every == RefillDay {
+		return "daily"
+	}
 	if r.Every == RefillWeek {
 		return "weekly:" + strings.ToLower(time.Weekday(r.Day % 7).String()[:3])
 	}
@@ -191,6 +203,9 @@ type BalanceEstimate struct {
 	Set   float64   `json:"set"`
 	At    time.Time `json:"at"`
 	Spent float64   `json:"spent"`
+	// SpentUnknown is set when a synced day of usage could not be read;
+	// Left is then nil, not the amount typed less a part of the spend.
+	SpentUnknown bool `json:"spentUnknown,omitempty"`
 	// Currency is the amount's, "cny" when typed in yuan, else unset (USD)
 	Currency string `json:"currency,omitempty"`
 	// Rate is the yuan a dollar is counted at, for one in yuan
@@ -226,6 +241,13 @@ type ExpiringLeft struct {
 // magpie sent on the key keyID from start on cost, in USD. nil (a test
 // of this package alone) counts nothing.
 var KeySpent func(keyID string, start time.Time) float64
+
+// KeySpentShared is what package usage counts from the other computers'
+// calls synced here (usage-others) on the key keyID from start on, in USD
+// (#8491). ok is false when a day that could hold calls since start cannot
+// be read: a typed balance is then unknown, not the amount typed less part
+// of the spend. nil (a test of this package alone) counts no synced calls.
+var KeySpentShared func(keyID string, start time.Time) (float64, bool)
 
 // ownNow is the clock a balance typed is counted by: when it was typed,
 // and which refill is the last.
@@ -265,13 +287,30 @@ func (p Provider) OwnBalanceEstimate(keyID string) (BalanceEstimate, bool) {
 		next := r.Next(now)
 		e.Next = &next
 	}
+	sharedUnknown := false
 	spent := func(start time.Time) float64 {
-		if KeySpent == nil || !start.Before(now) {
+		if !start.Before(now) {
 			return 0
 		}
-		return KeySpent(keyID, start)
+		v := 0.0
+		if KeySpent != nil {
+			v = KeySpent(keyID, start)
+		}
+		if KeySpentShared != nil {
+			more, ok := KeySpentShared(keyID, start)
+			if !ok {
+				sharedUnknown = true
+			}
+			v += more
+		}
+		return v
 	}
 	e.Spent = spent(e.From)
+	if sharedUnknown {
+		e.SpentUnknown = true
+		e.Left = nil
+		return e, true
+	}
 	// the spend in the balance's currency; false while it can't be told
 	inCur := func(usd float64) (float64, bool) { return usd, true }
 	if cur == "cny" {
@@ -428,7 +467,9 @@ func ownBalanceCard(p Provider, key, user string) (SubscriptionQuota, bool) {
 		Estimate: &e,
 		ReadAt:   &now,
 	}
-	if e.Left == nil {
+	if e.SpentUnknown {
+		q.Error = "some synced usage couldn't be read, so what is left can't be counted"
+	} else if e.Left == nil {
 		q.Error = "the dollar's rate in yuan isn't known yet, so what is left of the balance in yuan can't be counted"
 	} else {
 		q.Balance = ownBalanceText(*e.Left, e.Currency)
@@ -630,8 +671,11 @@ func liveGrants(b OwnBalance, now time.Time) []Expiring {
 // nothing is.
 func checkOwnBalance(b OwnBalance) error {
 	v, _ := b.Amount()
-	if !(v >= 0 && v <= MaxOwnBalance) {
-		return fmt.Errorf("a balance is an amount from 0 to %d, in USD or in yuan (¥), not %v", MaxOwnBalance, v)
+	// below 0 is a key the vendor has let run past its balance, as the
+	// card already shows one after spending (≈$-1.20): the vendor's own
+	// page says it, so the typed balance may too
+	if !(v >= -MaxOwnBalance && v <= MaxOwnBalance) {
+		return fmt.Errorf("a balance is an amount from -%d to %d, in USD or in yuan (¥), not %v", MaxOwnBalance, MaxOwnBalance, v)
 	}
 	if b.CNY != nil && b.USD != 0 {
 		return fmt.Errorf("a balance is in USD or in yuan, not both")
@@ -703,6 +747,11 @@ func ParseOwnBalance(amount string) (*OwnBalance, error) {
 	case "off", "none", "no", "-":
 		return nil, nil
 	}
+	// a sign may come before the currency's: -$1.84, -¥5
+	neg := strings.HasPrefix(a, "-") && len(a) > 1
+	if neg {
+		a = strings.TrimSpace(a[1:])
+	}
 	cny := false
 	for _, s := range []string{"¥", "￥", "cny", "rmb"} {
 		if strings.HasPrefix(a, s) {
@@ -721,6 +770,12 @@ func ParseOwnBalance(amount string) (*OwnBalance, error) {
 	if err != nil {
 		return nil, fmt.Errorf("a balance is an amount in USD (20, 12.5), in yuan (¥140) or off, not %q", amount)
 	}
+	if neg {
+		if v < 0 { // -$-5: two signs
+			return nil, fmt.Errorf("a balance is an amount in USD (20, 12.5), in yuan (¥140) or off, not %q", amount)
+		}
+		v = -v
+	}
 	b := OwnBalance{USD: v}
 	if cny {
 		b = OwnBalance{CNY: &v}
@@ -732,8 +787,8 @@ func ParseOwnBalance(amount string) (*OwnBalance, error) {
 }
 
 // ParseRefill reads a refill as the CLI takes it: monthly (on the 1st),
-// monthly:15, weekly (on Monday), weekly:fri or weekly:5; off or never
-// for none (nil).
+// monthly:15, weekly (on Monday), weekly:fri or weekly:5, daily (each
+// midnight); off or never for none (nil).
 func ParseRefill(s string) (*Refill, error) {
 	a := strings.ToLower(strings.TrimSpace(s))
 	switch a {
@@ -741,7 +796,7 @@ func ParseRefill(s string) (*Refill, error) {
 		return nil, nil
 	}
 	every, day, _ := strings.Cut(a, ":")
-	bad := fmt.Errorf("a refill is monthly[:day 1-31], weekly[:mon…sun] or off, not %q", s)
+	bad := fmt.Errorf("a refill is monthly[:day 1-31], weekly[:mon…sun], daily or off, not %q", s)
 	var r Refill
 	switch every {
 	case "monthly", "month", "m":
@@ -753,6 +808,11 @@ func ParseRefill(s string) (*Refill, error) {
 			}
 			r.Day = n
 		}
+	case "daily", "day", "d":
+		if day != "" {
+			return nil, bad
+		}
+		r = Refill{Every: RefillDay}
 	case "weekly", "week", "w":
 		r = Refill{Every: RefillWeek, Day: 1}
 		if day != "" {
@@ -824,9 +884,7 @@ func ownBalanceKeys(p Provider) []ownKey {
 	if _, ok := p.KeyOwnBalance(keyID(p.Key)); ok {
 		user := ""
 		if others > 0 {
-			if user = p.KeyName; user == "" {
-				user = Mask(p.Key)
-			}
+			user = KeyShown(p.KeyName, p.Key)
 		}
 		out = append(out, ownKey{p, user})
 	}
@@ -839,11 +897,7 @@ func ownBalanceKeys(p Provider) []ownKey {
 		}
 		q := p
 		q.Key = k.Key
-		name := k.Name
-		if name == "" {
-			name = Mask(k.Key)
-		}
-		out = append(out, ownKey{q, name})
+		out = append(out, ownKey{q, KeyShown(k.Name, k.Key)})
 	}
 	return out
 }

@@ -13,8 +13,12 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/proc"
+	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/testenv"
 )
 
@@ -31,13 +35,17 @@ type fakeBili struct {
 	runs  []string
 	last  map[string]string // each file as bili last wrote it
 	proxy string
+	tools []string // the programs each run was told of
 }
 
 func newFakeBili(t *testing.T, h string) *fakeBili {
 	f := &fakeBili{t: t, h: h, on: map[string]bool{}, last: map[string]string{}, proxy: "http://127.0.0.1:18787/bili/"}
 	path, run := biliPath, biliRun
 	biliPath = func() string { return filepath.Join(h, ".local", "bin", "bili") }
-	biliRun = func(_ string, _ time.Duration, args ...string) (string, error) { return f.run(args...) }
+	biliRun = func(_ string, tools []string, _ time.Duration, args ...string) (string, error) {
+		f.tools = append(f.tools, tools...)
+		return f.run(args...)
+	}
 	t.Cleanup(func() { biliPath, biliRun = path, run })
 	return f
 }
@@ -340,6 +348,45 @@ printf '#!/bin/sh\necho "0.1.213 (x)"\n' > "$HOME/.local/bin/bili"
 	}
 }
 
+// billion-context's npm install takes the npm registry in use and plugin
+// downloads' proxy, as every npm magpie runs does (moooyo's #8233: a
+// network that blocks registry.npmjs.org): it ran in magpie's environment
+// alone. A registry spelt otherwise in that environment is emptied, not
+// left for npm to choose between.
+func TestBiliInstallTakesTheRegistryInUse(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake npm is a shell script")
+	}
+	h := sandbox(t)
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "npm_config_registry"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("NPM_CONFIG_REGISTRY", "https://env.example/")
+	if _, err := plugin.SetRegistry("https://npm.corp.example/"); err != nil {
+		t.Fatal(err)
+	}
+	s := settings.Load()
+	s.Proxy = "http://127.0.0.1:8899"
+	if err := settings.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	defer proc.Forget()
+	seen := filepath.Join(h, "seen")
+	testenv.Program(t, filepath.Join(h, "bin", "npm"), `#!/bin/sh
+echo "$npm_config_registry|$NPM_CONFIG_REGISTRY|$HTTPS_PROXY" > `+seen+`
+/bin/mkdir -p "$HOME/.local/bin"
+printf '#!/bin/sh\necho "0.1.213 (x)"\n' > "$HOME/.local/bin/bili"
+/bin/chmod +x "$HOME/.local/bin/bili"
+`)
+	proc.Forget()
+	if _, err := InstallBili(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(read(t, seen)); got != "https://npm.corp.example/||http://127.0.0.1:8899" {
+		t.Fatalf("npm saw registry|REGISTRY|proxy %q", got)
+	}
+}
+
 // TestParseBiliList: bili plugin list's table, as bili 0.1.213 prints it.
 func TestParseBiliList(t *testing.T) {
 	out := `agent     status                                     version   updates via
@@ -539,5 +586,145 @@ func TestBiliZedThroughPrefix(t *testing.T) {
 	keepBiliServe(context.Background())
 	if served != 2 || len(filter(f.runs, "plugin install", "plugin remove")) != 0 {
 		t.Fatalf("served %d, ran %v", served, f.runs)
+	}
+}
+
+// TestBiliHermesThroughPrefix (Duckb7si on X): Hermes on magpie had no
+// row on billion-context's page. bili's plugin for Hermes sets HTTPS_PROXY
+// alone, which magpie's http://127.0.0.1 provider never takes, so Hermes
+// goes through the /bili/ prefix as Zed does: switched on, bili start
+// answers and magpie's provider's base_url is behind the prefix; off, it is
+// on the gateway again and magpie's bili start ends. bili's plugin
+// installer never runs for it.
+func TestBiliHermesThroughPrefix(t *testing.T) {
+	h := sandbox(t)
+	f := newFakeBili(t, h)
+	t.Setenv("HERMES_HOME", "")
+	holdCLI(t, h, "hermes")
+	cfg := filepath.Join(appdir.HermesHome(), "config.yaml")
+	gw := gateway.URL() + "/v1"
+	write(t, cfg, "# mine\nmodel:\n  default: deepseek/pro\n  provider: magpie\nproviders:\n  magpie:\n    name: magpie\n    base_url: "+gw+"\n    api_key: magpie\n    api_mode: chat_completions\n")
+
+	serving, served, stopped := false, 0, 0
+	was := []any{biliServe, biliStop, biliServing}
+	biliServe = func(string) error { served++; serving = true; return nil }
+	biliStop = func() { stopped++; serving = false }
+	biliServing = func() bool { return serving }
+	t.Cleanup(func() {
+		biliServe = was[0].(func(string) error)
+		biliStop = was[1].(func())
+		biliServing = was[2].(func() bool)
+	})
+
+	if on, ok := biliOnFor(t)["hermes"]; !ok || on {
+		t.Fatalf("Hermes offered %v, on %v", ok, on)
+	}
+	v, err := SetBili("hermes", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(v.Restart, []string{"hermes"}) || v.Backup == "" {
+		t.Fatalf("restart %v, backup %q", v.Restart, v.Backup)
+	}
+	if !strings.Contains(read(t, cfg), "base_url: "+biliPrefix+gw+"\n") || !strings.Contains(read(t, cfg), "# mine") || served != 1 {
+		t.Fatalf("served %d, config:\n%s", served, read(t, cfg))
+	}
+	if !biliOnFor(t)["hermes"] {
+		t.Fatal("Hermes isn't shown on")
+	}
+	serving = false
+	keepBiliServe(context.Background())
+	if served != 2 {
+		t.Fatalf("bili start run %d times, want 2", served)
+	}
+	if _, err := SetBili("hermes", false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(read(t, cfg), "base_url: "+gw+"\n") || stopped != 1 || biliOnFor(t)["hermes"] {
+		t.Fatalf("stopped %d, config:\n%s", stopped, read(t, cfg))
+	}
+	if len(filter(f.runs, "plugin install", "plugin remove")) != 0 {
+		t.Fatalf("ran %v", f.runs)
+	}
+}
+
+// TestBiliDshThroughPrefix (VantH_off on X): DeepSeek Harness had no row
+// on billion-context's page. bili's plugin for dsh rides proxy settings of
+// dsh's process, which magpie's http://127.0.0.1 route never takes, so dsh
+// goes through the /bili/ prefix as Hermes does: switched on, bili start
+// answers and the baseURL of magpie's route is behind the prefix; off, it is
+// on the gateway again and magpie's bili start ends. bili's plugin
+// installer never runs for it.
+func TestBiliDshThroughPrefix(t *testing.T) {
+	h := sandbox(t)
+	f := newFakeBili(t, h)
+	holdCLI(t, h, "dsh")
+	if err := provider.Save(provider.Provider{ID: "deepseek", Name: "DeepSeek", Chat: "https://api.deepseek.com/v1", Key: "k", Models: []string{"pro"}}); err != nil {
+		t.Fatal(err)
+	}
+	web := filepath.Join(h, ".dsh/profiles/web/cordis.patch.yml")
+	gw := gateway.URL() + "/v1"
+	write(t, web, "# mine\n- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers:\n      magpie:\n        displayName: Magpie\n        apiKeyEnv: MAGPIE_API_KEY\n        api: openai-completions\n        baseURL: "+gw+"\n        models:\n          - id: deepseek/pro\n            name: pro\n- id: agent-default-model\n  config:\n    provider: magpie\n    model: deepseek/pro\n")
+
+	serving, served, stopped := false, 0, 0
+	was := []any{biliServe, biliStop, biliServing}
+	biliServe = func(string) error { served++; serving = true; return nil }
+	biliStop = func() { stopped++; serving = false }
+	biliServing = func() bool { return serving }
+	t.Cleanup(func() {
+		biliServe = was[0].(func(string) error)
+		biliStop = was[1].(func())
+		biliServing = was[2].(func() bool)
+	})
+
+	if on, ok := biliOnFor(t)["dsh"]; !ok || on {
+		t.Fatalf("dsh offered %v, on %v", ok, on)
+	}
+	v, err := SetBili("dsh", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(v.Restart, []string{"dsh"}) || v.Backup == "" {
+		t.Fatalf("restart %v, backup %q", v.Restart, v.Backup)
+	}
+	if !strings.Contains(read(t, web), "baseURL: "+biliPrefix+gw+"\n") || !strings.Contains(read(t, web), "# mine") || served != 1 {
+		t.Fatalf("served %d, config:\n%s", served, read(t, web))
+	}
+	if !biliOnFor(t)["dsh"] {
+		t.Fatal("dsh isn't shown on")
+	}
+	serving = false
+	keepBiliServe(context.Background())
+	if served != 2 {
+		t.Fatalf("bili start run %d times, want 2", served)
+	}
+	if _, err := SetBili("dsh", false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(read(t, web), "baseURL: "+gw+"\n") || stopped != 1 || biliOnFor(t)["dsh"] {
+		t.Fatalf("stopped %d, config:\n%s", stopped, read(t, web))
+	}
+	if len(filter(f.runs, "plugin install", "plugin remove")) != 0 {
+		t.Fatalf("ran %v", f.runs)
+	}
+}
+
+// TestBiliVersionPastItsWarnings: `bili --version` is read with stderr,
+// and bili 0.1.213 on mote wrote a config warning before the version; the
+// card said "2026-11-09T23:44:06.211" for the version.
+func TestBiliVersionPastItsWarnings(t *testing.T) {
+	for out, want := range map[string]string{
+		"0.1.213 (133f3525c)":   "0.1.213",
+		"0.1.213 (133f3525c)\n": "0.1.213",
+		"2026-11-09T23:44:06.211 [warn] [v=0.1.213] [acp-config] ignoring unknown top-level config key(s): models\n0.1.213 (133f3525c)\n": "0.1.213",
+		"0.1.214-beta.1":                      "0.1.214-beta.1",
+		"[warn] something\r\n0.2.0 (abc)\r\n": "0.2.0",
+		"command not found":                   "",
+		"":                                    "",
+		"bili, version 0.6.2":                 "",
+	} {
+		if got := biliVersion(out); got != want {
+			t.Errorf("biliVersion(%q) = %q, want %q", out, got, want)
+		}
 	}
 }

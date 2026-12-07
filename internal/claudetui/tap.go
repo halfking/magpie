@@ -37,10 +37,22 @@ const tapEnv = "MAGPIE_CLAUDE_TAP"
 // GuardEnv names, to the helper, a file of the bridge's that holds the
 // extra body (CLAUDE_CODE_EXTRA_BODY) of the client's latest turn: tap.js
 // puts its safeguards in each request Claude Code makes, which reads that
-// variable only from an environment nothing outside it can change. The
-// bridge rewrites the file as a turn brings new ones, and tap.js writes
-// <file>.live once it has seen a request it puts them in.
+// variable only from an environment nothing outside it can change, and
+// the effort the run was told since it started, which tap.js asks each
+// main request at. The bridge rewrites the file as a turn brings new
+// ones, and tap.js writes <file>.live once it has seen a request it puts
+// them in.
 const GuardEnv = "MAGPIE_CLAUDE_GUARD"
+
+// StartValueMax bounds a value of a request's on a Claude Code run's
+// command line or in its environment: Linux refuses to start a program
+// with one over 128KiB (MAX_ARG_STRLEN), Windows a variable over 32K
+// characters, and a long conversation's safeguards grew past that, so
+// every try to resume or replay it failed "argument list too long"
+// (#6848). A larger one goes in a file or on standard input. tap.js
+// holds its CLAUDE_CODE_EXTRA_BODY to it (envValueMax), as what Claude
+// Code runs inherits it.
+const StartValueMax = 16 << 10
 
 // how long a message of the transcript waits for its stream, and a turn's
 // end for its streams to end; and how often the tap is read while one
@@ -313,7 +325,9 @@ var limitWindows = []struct{ kind, window string }{
 
 // rateLimitInfo is a reply's allowance, from its headers, as -p tells it
 // in a rate_limit_event's rate_limit_info: each window that says both its
-// share used and when it renews. Nil when none does.
+// share used and when it renews, with its status when it says one Claude
+// Code takes (anthropic-ratelimit-unified-<window>-status). Nil when none
+// does.
 func rateLimitInfo(h map[string]string) json.RawMessage {
 	num := func(name string) (float64, bool) {
 		v := strings.TrimSpace(h["anthropic-ratelimit-unified-"+name])
@@ -325,7 +339,12 @@ func rateLimitInfo(h map[string]string) json.RawMessage {
 		used, ok := num(w.window + "-utilization")
 		reset, ok2 := num(w.window + "-reset")
 		if ok && ok2 {
-			ws[w.kind] = map[string]any{"utilization": used, "resetsAt": int64(math.Round(reset))}
+			win := map[string]any{"utilization": used, "resetsAt": int64(math.Round(reset))}
+			switch st := strings.TrimSpace(h["anthropic-ratelimit-unified-"+w.window+"-status"]); st {
+			case "allowed", "allowed_warning", "rejected": // the ones Claude Code takes
+				win["status"] = st
+			}
+			ws[w.kind] = win
 		}
 	}
 	if len(ws) == 0 {

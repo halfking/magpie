@@ -7,7 +7,9 @@
 // a <select>), kept and deleted. Conversations read into memory: switched
 // on, a model picked through the app's menu, read now, and a run that
 // stopped says why. The nightly tidy: switched on, with the model picked
-// on its row while conversations aren't read, tidied now and undone. Every language, wide and narrow, Chromium
+// on its row while conversations aren't read, tidied now and undone.
+// Search by meaning: switched on, the download and the read shown, and a
+// search ranked by the backend; off, by words alone. Every language, wide and narrow, Chromium
 // and WebKit; no backend, the API is faked here.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -20,7 +22,7 @@ const HOME = "/Users/mem";
 const library = {
   dir: `${HOME}/.magpie/library`, backups: `${HOME}/.magpie/backups`, home: HOME,
   agents: [{ id: "claude", name: "Claude Code", icon: "", instructions: `${HOME}/.claude/CLAUDE.md` }, { id: "codex", name: "Codex", icon: "", instructions: `${HOME}/.codex/AGENTS.md` }],
-  instructions: { shared: "", sets: [{ id: "default", name: "", active: true, text: "" }], agents: [] },
+  instructions: { shared: "", sets: [{ id: "default", name: "", on: true, text: "" }], agents: [] },
   foundServers: [], projects: [], foundSkills: [], skills: [], servers: [],
 };
 const at = (d) => `2026-11-0${d}T10:00:00Z`;
@@ -45,7 +47,13 @@ function distill() {
   };
 }
 
-function server(lang, state, sent, dist) {
+// search by meaning, off: switched on, the model downloads, then the
+// memories are read, one poll a step
+function semantic() {
+  return { on: false, installed: false, size: 135137323, downloading: false, done: 0, read: 0, of: 0, reading: false, gets: 0 };
+}
+
+function server(lang, state, sent, dist, sem) {
   return async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });
@@ -65,6 +73,22 @@ function server(lang, state, sent, dist) {
       else if (url.pathname === "/api/memory/dream/run") Object.assign(dist, { dreaming: true, dgets: 0 });
       else if (url.pathname === "/api/memory/dream/undo") { dist.undone = true; if (m9) m9.status = "candidate"; }
       return route.fulfill({ json: dist });
+    }
+    if (url.pathname === "/api/memory/semantic") {
+      if (route.request().method() === "POST") {
+        const body = route.request().postDataJSON();
+        sent.push({ path: url.pathname, body });
+        Object.assign(sem, body.on ? { on: true, downloading: true, done: 0, gets: 0 } : semantic());
+      } else if (sem.on && ++sem.gets === 1) Object.assign(sem, { downloading: false, done: sem.size, installed: true, reading: true, read: 1, of: 3 });
+      else if (sem.on) Object.assign(sem, { reading: false, read: 3 });
+      return route.fulfill({ json: sem });
+    }
+    if (url.pathname === "/api/memory/rank") {
+      const body = route.request().postDataJSON();
+      sent.push({ path: url.pathname, body });
+      // "package manager" means the pnpm rule more than the pinned one
+      const ids = !sem.on ? null : body.q === "package manager" && body.status === "active" ? ["m1", "m2"] : [];
+      return route.fulfill({ json: { ids } });
     }
     if (url.pathname.startsWith("/api/memory/distill")) {
       if (route.request().method() === "GET" && dist.dreaming && ++dist.dgets > 1) {
@@ -92,7 +116,10 @@ function server(lang, state, sent, dist) {
       if (route.request().method() === "POST") {
         const body = route.request().postDataJSON();
         sent.push({ path: url.pathname, body });
-        if (url.pathname === "/api/memory/digest") state.digest = body.on;
+        if (url.pathname === "/api/memory/digest") {
+          if ("on" in body) state.digest = body.on;
+          if ("omitWhy" in body) state.digestOmitWhy = body.omitWhy;
+        }
         else if (url.pathname === "/api/memory/remove") state.memories = state.memories.filter((m) => !body.ids.includes(m.id));
         else if (body.id) Object.assign(state.memories.find((m) => m.id === body.id), body, { id: body.id });
         else state.memories.push({ id: "m" + (state.memories.length + 1), kind: "preference", scope: "global", origin: "user", status: "active", created: at(6), updated: at(6), ...body });
@@ -111,14 +138,31 @@ function server(lang, state, sent, dist) {
 
 const view = "#view-library";
 const words = {
-  en: { tab: "Memory", review: "To review", rule: "Rule", fact: "Fact", learn: "Learn from conversations", now: "Read now", tidy: "Tidy up every night" },
-  zh: { tab: "记忆", review: "待确认", rule: "规则", fact: "事实", learn: "从对话中学习", now: "立即读取", tidy: "每晚整理" },
-  "zh-TW": { tab: "記憶", review: "待確認", rule: "規則", fact: "事實", learn: "從對話中學習", now: "立即讀取", tidy: "每晚整理" },
-  ja: { tab: "メモリ", review: "確認待ち", rule: "ルール", fact: "事実", learn: "会話から学ぶ", now: "今すぐ読む", tidy: "毎晩整理する" },
-  de: { tab: "Memory", review: "Zu prüfen", rule: "Regel", fact: "Fakt", learn: "Aus Unterhaltungen lernen", now: "Jetzt lesen", tidy: "Jede Nacht aufräumen" },
+  en: { tab: "Memory", review: "To review", rule: "Rule", fact: "Fact", learn: "Learn from conversations", now: "Read now", tidy: "Tidy up every night", sem: "Search by meaning", translates: "Also translates Discover's descriptions" },
+  zh: { tab: "记忆", review: "待确认", rule: "规则", fact: "事实", learn: "从对话中学习", now: "立即读取", tidy: "每晚整理", sem: "按意思搜索", translates: "也用它翻译发现页的介绍" },
+  "zh-TW": { tab: "記憶", review: "待確認", rule: "規則", fact: "事實", learn: "從對話中學習", now: "立即讀取", tidy: "每晚整理", sem: "依意思搜尋", translates: "也用它翻譯發現頁的介紹" },
+  ja: { tab: "メモリ", review: "確認待ち", rule: "ルール", fact: "事実", learn: "会話から学ぶ", now: "今すぐ読む", tidy: "毎晩整理する", sem: "意味で検索", translates: "「発見」の説明の翻訳にも使います" },
+  de: { tab: "Memory", review: "Zu prüfen", rule: "Regel", fact: "Fakt", learn: "Aus Unterhaltungen lernen", now: "Jetzt lesen", tidy: "Jede Nacht aufräumen", sem: "Nach Bedeutung suchen", translates: "Übersetzt auch die Beschreibungen unter Entdecken" },
 };
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: Memory names the gateway owner when manual runs are unavailable here`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 980, height: 860 }, reducedMotion: "reduce" });
+    await page.addInitScript(() => localStorage.setItem("magpie.libTab", "memory"));
+    const dist = { ...distill(), on: true, dream: true, canRunHere: false };
+    await page.route("**/*", server("en", memories(), [], dist, semantic()));
+    await page.goto("http://magpie.test/");
+    await page.locator('button[data-view="library"]').click();
+    for (const row of [".lib-memdistill", ".lib-memdream"]) {
+      const settings = page.locator(`${view} ${row}`);
+      await settings.locator("button.lib-switch").waitFor();
+      assert.match(await settings.textContent(), /magpie serving the gateway/);
+      assert.equal(await settings.locator(".lib-distnow, .lib-dreamnow").count(), 0);
+    }
+  });
+
   test(engine + ": the Library's Memory tab lists, searches, adds, edits, keeps and deletes memories", async (t) => {
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
@@ -139,7 +183,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const sent = [];
         const state = memories();
         const dist = distill();
-        await page.route("**/*", server(lang, state, sent, dist));
+        const sem = semantic();
+        await page.route("**/*", server(lang, state, sent, dist, sem));
         await page.goto("http://magpie.test/");
         await page.locator('button[data-view="library"]').click();
         const rows = page.locator(`${view} .lib-mems .lib-mem`);
@@ -196,6 +241,45 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.locator(`${view} input.lib-memq`).fill("");
         await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 2);
 
+        // search by meaning: off, it says what it downloads, and a search
+        // is by words alone
+        const srow = page.locator(`${view} .lib-memsem`);
+        assert.match(await srow.locator(".name").textContent(), new RegExp(w.sem));
+        assert.equal(await srow.locator("button.lib-switch").getAttribute("aria-checked"), "false");
+        assert.match(await srow.locator(".sub").textContent(), /135 MB/);
+        await page.locator(`${view} input.lib-memq`).fill("package manager");
+        await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 0);
+        await page.locator(`${view} input.lib-memq`).fill("");
+        await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 2);
+        assert.equal(sent.filter((x) => x.path === "/api/memory/rank").length, 0, "ranked while off");
+        // on: the download's progress, then the memories read
+        await srow.locator("button.lib-switch").click();
+        await srow.locator(".sub", { hasText: /0\s?%/ }).waitFor();
+        assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/semantic").body, { on: true });
+        await srow.locator(".sub", { hasText: /1\D+3/ }).waitFor({ timeout: 8000 });
+        await page.waitForFunction(() => !/\d/.test(document.querySelector("#view-library .lib-memsem .sub")?.textContent || "9"), null, { timeout: 8000 });
+        {
+          const card = await page.locator(`${view} .lib-memcard`).boundingBox();
+          for (const b of await srow.locator(".lib-acts > *").all()) {
+            const r = await b.boundingBox();
+            assert.ok(r.x + r.width <= card.x + card.width + 1, "a control of the meaning row is cut off");
+          }
+        }
+        // a search finds what holds none of its words, best first, the
+        // pinned one too
+        await page.locator(`${view} input.lib-memq`).fill("package manager");
+        await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 2);
+        assert.match(await rows.nth(0).textContent(), /Use pnpm/);
+        assert.match(await rows.nth(1).textContent(), /Answers in Chinese/);
+        assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/rank").body, { q: "package manager", status: "active" });
+        await page.locator(`${view} input.lib-memq`).fill("");
+        await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 2);
+        assert.match(await rows.nth(0).textContent(), /Answers in Chinese/);
+        // off again: the model is deleted, and the row says what it would download
+        await srow.locator("button.lib-switch").click();
+        await srow.locator(".sub", { hasText: /135 MB/ }).waitFor();
+        assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/semantic").body, { on: false });
+
         if (width === 980) {
           // edited: the kind through the app's menu
           await rows.nth(1).click();
@@ -227,15 +311,25 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 1);
           const guessed = page.locator(`${view} .lib-mems .lib-mem`).first();
           assert.match(await guessed.textContent(), /Codex/);
+          // and the list says agents don't use these until kept, in the
+          // reader's language (af3g453f on X took them for memories in use)
+          const note = page.locator(`${view} .lib-memreview`);
+          assert.equal(await note.count(), 1);
+          if (lang === "en") assert.equal(await note.textContent(), "Agents don't use these until you approve them or a second conversation says the same.");
+          else assert.doesNotMatch(await note.textContent(), /Agents don't/);
           await guessed.click();
-          await page.locator(`${view} .lib-memdetail .lib-acts button`).nth(1).click();
+          const approve = page.locator(`${view} .lib-memdetail .lib-acts button`).nth(1);
+          if (lang === "zh") assert.equal(await approve.textContent(), "确认使用");
+          await approve.click();
           await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 0);
+          assert.equal(await note.count(), 0, "the note stays over an empty list");
           s = sent.findLast((x) => x.path === "/api/memory");
           assert.deepEqual(s.body, { id: "m3", status: "active" });
 
           // deleted, on a second click
           await page.locator(`${view} .lib-memstatus .opt`).first().click();
           await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 4);
+          assert.equal(await page.locator(`${view} .lib-memreview`).count(), 0, "In use has the To review note");
           await page.locator(`${view} .lib-mems .lib-mem`, { hasText: "Never push" }).click();
           const del = page.locator(`${view} .lib-memdetail .danger`);
           await del.click();
@@ -244,10 +338,27 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 3);
           assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/remove").body, { ids: ["m4"] });
 
-          // the summary switched off
+          // the summary's reasons, under Advanced, folded while they are
+          // given (#7780); left out, the fold stays open
+          const more = page.locator(`${view} details.lib-memmore`);
+          assert.equal(await more.getAttribute("open"), null, "Advanced open by default");
+          assert.equal(await page.locator(`${view} .lib-memcard .lib-memwhy`).count(), 0, "reasons switch in the card");
+          await more.locator("summary").click();
+          const why = more.locator(".lib-memwhy button.lib-switch");
+          assert.equal(await why.getAttribute("aria-checked"), "true");
+          await why.click();
+          await page.waitForFunction(() => document.querySelector("#view-library .lib-memwhy button.lib-switch")?.getAttribute("aria-checked") === "false");
+          assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/digest").body, { omitWhy: true });
+          assert.notEqual(await page.locator(`${view} details.lib-memmore`).getAttribute("open"), null, "Advanced closed with the reasons left out");
+          await page.locator(`${view} .lib-memwhy button.lib-switch`).click();
+          await page.waitForFunction(() => document.querySelector("#view-library .lib-memwhy button.lib-switch")?.getAttribute("aria-checked") === "true");
+          assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/digest").body, { omitWhy: false });
+
+          // the summary switched off, and the fold with it
           await page.locator(`${view} .lib-memdigest button.lib-switch`).click();
           await page.waitForFunction(() => document.querySelector("#view-library .lib-memdigest button.lib-switch")?.getAttribute("aria-checked") === "false");
           assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/digest").body, { on: false });
+          assert.equal(await page.locator(`${view} details.lib-memmore`).count(), 0, "Advanced kept with the summary off");
         }
 
         // conversations read: switched on, it reads at once with the automatic model
@@ -255,6 +366,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForFunction(() => document.querySelector("#view-library .lib-memdistill button.lib-switch")?.getAttribute("aria-checked") === "true");
         assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/distill").body, { on: true, model: "" });
         assert.match(await drow.locator(".lib-distmodel").textContent(), /Small/);
+        // Automatic doesn't translate Discover: Image recognition's pick may (translateModel)
+        assert.equal(await drow.locator(".lib-distmodel").getAttribute("title"), null, "Automatic said to translate Discover");
         assert.equal(await trow.locator(".lib-distmodel").count(), 0, "a model picked on both rows");
         assert.equal(await drow.locator(".lib-distnow").count(), 0, "Read now while reading");
         // how far it has gone, and a way to stop it (RealZeroP27 on X)
@@ -272,22 +385,52 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the run ends: Read now is back, and what it proposed waits under To review
         await drow.locator(".lib-distnow").waitFor({ timeout: 8000 });
         assert.match(await drow.locator(".lib-distnow").textContent(), new RegExp(w.now));
+        // every control of a row shares one centre line, the switch too
+        for (const row of [drow, trow]) {
+          const mids = [];
+          for (const c of await row.locator(".lib-acts > *").all()) {
+            const r = await c.boundingBox();
+            mids.push(r.y + r.height / 2);
+          }
+          // a narrow row wraps: a gap over half a control's height starts a line
+          mids.sort((a, b) => a - b);
+          assert.ok(mids.length > 1, "a row with one control");
+          let first = mids[0];
+          for (let i = 1; i < mids.length; i++) {
+            if (mids[i] - mids[i - 1] > 12) { first = mids[i]; continue; }
+            assert.ok(mids[i] - first <= 1, "controls off one centre line: " + mids.join(", "));
+          }
+        }
         assert.match(await drow.locator(".sub").textContent(), /1/);
         await page.locator(`${view} .lib-memstatus .opt`, { hasText: w.review }).click();
         await page.locator(`${view} .lib-mems .lib-mem`, { hasText: "Ships on Tuesdays" }).waitFor();
 
         if (width === 980) {
-          // a model picked through the app's menu, not a <select>
+          // a model picked in the one model picker, the Agents page's (its
+          // rail, its search), not a <select> or a menu of the page's own
           await drow.locator(".lib-distmodel").click();
-          await page.locator(".proto-menu .pm-item", { hasText: "Model One" }).click();
+          const pop = page.locator("#pop.model-picker:not([hidden])");
+          await pop.waitFor();
+          assert.ok(await pop.locator("#pickerRail:not([hidden]) .rail-item").count() >= 3, "the picker's rail");
+          assert.ok(await pop.locator("#q").isVisible(), "the picker's search");
+          assert.equal(await page.locator(".proto-menu").count(), 0, "a menu of the page's own");
+          assert.equal(await pop.locator("#list li[data-i]").count(), 3, "Automatic and the two models");
+          await pop.locator("#list li[data-i]", { hasText: "Model One" }).click();
           await page.waitForFunction(() => /Model One/.test(document.querySelector("#view-library .lib-distmodel")?.textContent || ""));
           assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/distill").body, { on: true, model: "dt/m1" });
+          // the model picked translates Discover's descriptions too (TonyRL on Discord)
+          assert.equal(await drow.locator(".lib-distmodel").getAttribute("title"), w.translates);
           assert.equal(await page.locator(`${view} select`).count(), 0, "a native select");
           await drow.locator(".lib-distnow").waitFor({ timeout: 8000 });
           // a reasoning level picked: the model's own levels, Default first
           assert.equal(await drow.locator(".lib-disteffort .effort-ic").count(), 1);
           await drow.locator(".lib-disteffort").click();
           assert.equal(await page.locator(".proto-menu .pm-item").count(), 4);
+          // opened, only the chevron turns; the bars stay upright (xMopf7RF on X)
+          await page.waitForTimeout(300);
+          assert.ok(await drow.locator(".lib-disteffort.open").count(), "the picker is not marked open");
+          assert.equal(await drow.locator(".lib-disteffort .effort-ic svg").evaluate((e) => getComputedStyle(e).transform), "none", "the effort bars turn with the chevron");
+          assert.notEqual(await drow.locator(".lib-disteffort > svg").evaluate((e) => getComputedStyle(e).transform), "none", "the chevron stays put");
           await page.locator(".proto-menu .pm-item").nth(3).click();
           await page.waitForFunction(() => document.querySelector("#view-library .lib-disteffort")?.textContent.trim() !== "" && !document.querySelector(".proto-menu"));
           assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/distill").body, { on: true, model: "dt/m1", effort: "high" });
@@ -309,6 +452,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await drow.locator(".sub.err").waitFor();
           assert.match(await drow.locator(".sub.err").textContent(), /429: too many requests/);
           assert.ok(sent.some((x) => x.path === "/api/memory/distill/run"));
+          // Automatic, the picker's first row: no model of its own again
+          await drow.locator(".lib-distmodel").click();
+          await pop.waitFor();
+          assert.equal(await pop.locator("#list li.cur", { hasText: "Model One" }).count(), 1);
+          await pop.locator("#list li.reset").first().click();
+          await page.waitForFunction(() => !/Model One/.test(document.querySelector("#view-library .lib-distmodel")?.textContent || ""));
+          assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/distill").body, { on: true, model: "" });
         }
 
         // tidied now: what it set aside leaves To review, and is undone once

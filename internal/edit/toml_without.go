@@ -17,8 +17,19 @@ import (
 // is given back when there is no such table or it doesn't parse, so a
 // broken file stays broken for the decode that follows.
 func TOMLWithout(raw []byte, name string) []byte {
-	rest, _, _ := tomlUnder(raw, name, false)
+	rest, _, _ := tomlUnder(TrimBOM(raw), name, false)
 	return rest
+}
+
+// UnmarshalTOML is toml.Unmarshal of an agent's or a tool's TOML file as
+// that tool reads it: through a UTF-8 byte order mark at its start, which
+// a Windows editor ("UTF-8 with BOM") or PowerShell 5.1's Set-Content
+// puts there and the agents' own parsers skip. toml.Unmarshal takes the
+// mark for the first key's text ("invalid character at start of key: ï",
+// #8795), so every TOML read outside this package goes through here
+// (TestTOMLReadsGoThroughUnmarshalTOML).
+func UnmarshalTOML(data []byte, v any) error {
+	return toml.Unmarshal(TrimBOM(data), v)
 }
 
 // tomlUnder is raw without name's tables (rest) and, when group is set,
@@ -33,8 +44,9 @@ func tomlUnder(raw []byte, name string, group bool) (rest []byte, groups map[str
 	var p unstable.Parser
 	p.Reset(raw)
 	var out []byte
-	kept := 0  // where the text kept since the last cut starts; -1 while cutting
-	from := -1 // where the table being cut starts
+	cut := false // a table under name was found
+	kept := 0    // where the text kept since the last cut starts; -1 while cutting
+	from := -1   // where the table being cut starts
 	key := ""
 	end := func(at int) {
 		if from >= 0 && group {
@@ -65,10 +77,10 @@ func tomlUnder(raw []byte, name string, group bool) (rest []byte, groups map[str
 			}
 			continue
 		}
+		cut = true
 		if kept >= 0 {
-			if out == nil {
-				out = make([]byte, 0, len(raw))
-			}
+			// out grows to what is kept, not raw's size: Codex's
+			// config is 1.5 MB of projects around a few KB of the rest
 			out = append(out, raw[kept:at]...)
 			kept = -1
 		}
@@ -79,12 +91,15 @@ func tomlUnder(raw []byte, name string, group bool) (rest []byte, groups map[str
 			bare = true
 		}
 	}
-	if p.Error() != nil || out == nil {
+	if p.Error() != nil || !cut {
 		return raw, nil, false
 	}
 	end(len(raw))
 	if kept >= 0 {
 		out = append(out, raw[kept:]...)
+	}
+	if out == nil {
+		out = []byte{}
 	}
 	return out, groups, bare
 }

@@ -1,12 +1,20 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
 // chen2652 on Discord: a fold of one provider's accounts on one plan, folded,
 // says what they have left together, as the Usage page's strip of all of a
-// provider's accounts does, and its bar shows it: the tightest window, a
-// share the mean of the accounts (5 hours 40% used of 20, 40 and 60). Open,
+// provider's accounts does, and its bar shows it: the plan's window, the
+// longest that stops them (chen on Discord: a used-up 5 hours emptied the
+// bar while the week had room), a share the mean of the accounts (7 days
+// 20% used of 10, 30 and 20). Open,
 // each account's row says its own and the fold says nothing of it.
 // Accounts on different plans are not put together: their fold is as it
 // was. In every language, at a window's width and at 420px, in both
 // engines. ARTIFACT_DIR keeps a screenshot of each folded stage.
+// The cards are as /api/usage/quotas sends this computer's: no kind
+// (Sdsi134a on X: a kind asked for matched none of them, and the fold said
+// nothing). The figure says when its window starts again, the soonest of
+// the accounts', as an account's own row does. Hide plans on the groups
+// page (magpie.routingGroupPlans) is that page's own: the fold keeps its
+// figure and bar (#6861, chen2652).
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -25,7 +33,7 @@ const route = {
   id: 7, seq: 7, time: iso(now - 2000), agent: "claude", model: "m-1", provider: "same", done: true, status: 200, ms: 900, tokens: 1500,
   order: accts, tries: [{ id: accts[0].id, model: "m-1", start: iso(now - 2000), done: true, ms: 800, status: 200 }],
 };
-const card = (provider, user, plan, five, seven, reset) => ({ provider, name: provider, kind: "subscription", user, plan, windows: [
+const card = (provider, user, plan, five, seven, reset) => ({ provider, name: provider, user, plan, windows: [
   { name: "5 hours", used: five, resetsAt: iso(now + reset * 60e3) },
   { name: "7 days", used: seven, resetsAt: iso(now + 73 * 3600e3) },
 ] });
@@ -58,13 +66,15 @@ function serve(lang) {
   };
 }
 
-// the fold's figure: the 5 hours window, the mean of 20, 40 and 60
+// the fold's figure: the 7 days window, the mean of 10, 30 and 20, and
+// when the first of them starts again (3d 1h), the window by its short
+// name as every row says it (Yi_timeL on X), its whole name on hover
 const words = {
-  en: ["5 hours 40% used", "The mean of 3 accounts on one plan"],
-  zh: ["5 小时 已用 40%", "同一套餐 3 个账号的平均值"],
-  "zh-TW": ["5 小時 已用 40%", "同一方案 3 個帳號的平均值"],
-  ja: ["5 時間 使用済み 40%", "同じプランの 3 アカウントの平均"],
-  de: ["5 Stunden 40% verbraucht", "Mittelwert von 3 Konten mit demselben Tarif"],
+  en: ["7d 20% used", "The mean of 3 accounts on one plan", /^renews in \S/],
+  zh: ["7d 已用 20%", "同一套餐 3 个账号的平均值", /\S后重置$/],
+  "zh-TW": ["7d 已用 20%", "同一方案 3 個帳號的平均值", /\S後重置$/],
+  ja: ["7d 使用済み 20%", "同じプランの 3 アカウントの平均", /\S 後に更新$/],
+  de: ["7d 20% verbraucht", "Mittelwert von 3 Konten mit demselben Tarif", /^Reset in \S/],
 };
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
@@ -102,8 +112,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             await page.waitForFunction(([w]) => [...document.querySelectorAll(".rt-accts > li.rt-fold:not(.open) em")].some((e) => e.textContent.startsWith(w)), [words[lang][0]]);
             s = await look(same);
             assert.ok(!s.open && s.bar, JSON.stringify(s));
-            assert.equal(s.fill, "40%");
+            assert.equal(s.fill, "20%");
             assert.ok(s.text.startsWith(words[lang][0] + " · "), s.text);
+            assert.match(s.text.split(" · ")[1], words[lang][2], s.text);
             if (words[lang][1]) assert.ok(s.tip.includes(words[lang][1]), s.tip);
             assert.ok(s.tip.split("\n").length >= 3, "each window and how it was put together, on hover: " + s.tip);
             // no account is named in it
@@ -117,6 +128,23 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             // nothing runs past the list
             const over = await same.evaluate((e) => Math.max(e.scrollWidth - e.clientWidth, document.documentElement.scrollWidth - innerWidth));
             assert.ok(over <= 1, `${lang} at ${width}: ${over}px past`);
+            // the groups page's Hide plans: the figure and the bar stay
+            // (#6861: it took them away here, with no word of why)
+            await page.evaluate(() => localStorage.setItem("magpie.routingGroupPlans", "hidden"));
+            await same.click();
+            await page.waitForFunction(() => document.querySelectorAll(".rt-accts > li.rt-fold.open").length === 1);
+            await same.click();
+            await page.waitForFunction(() => document.querySelectorAll(".rt-accts > li.rt-fold:not(.open)").length === 2);
+            let h = await look(same);
+            assert.ok(!h.open && h.bar && h.fill === "20%" && h.text.startsWith(words[lang][0]), "groups page's plans hidden: " + JSON.stringify(h));
+            // shown: as before
+            await page.evaluate(() => localStorage.setItem("magpie.routingGroupPlans", "shown"));
+            await same.click();
+            await page.waitForFunction(() => document.querySelectorAll(".rt-accts > li.rt-fold.open").length === 1);
+            await same.click();
+            await page.waitForFunction(([w]) => [...document.querySelectorAll(".rt-accts > li.rt-fold:not(.open) em")].some((e) => e.textContent.startsWith(w)), [words[lang][0]]);
+            h = await look(same);
+            assert.ok(!h.open && h.bar && h.fill === "20%", "shown again: " + JSON.stringify(h));
             // open again: the figure and the bar go
             await same.click();
             await page.waitForFunction(() => document.querySelectorAll(".rt-accts > li.rt-fold.open").length === 1);

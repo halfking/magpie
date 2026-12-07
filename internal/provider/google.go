@@ -106,15 +106,17 @@ func googleAppOf(agent string) (googleApp, bool) {
 }
 
 // AntigravityRisk is what magpie says before an Antigravity account is
-// added.
-const AntigravityRisk = "Google may suspend an Antigravity account it sees used outside Antigravity. Use one you can afford to lose."
+// added, the built-in's or agy-cli's (WdBlink_ on X: an agy-cli account
+// was suspended after use from Claude Code). The window says it too
+// (AGY_RISK in riskmark.js).
+const AntigravityRisk = "Google may suspend an Antigravity account it sees used from another agent. Use one you can afford to lose."
 
 // ClaudeRisk is what magpie says before a Claude account is added, as the
 // window does.
 const ClaudeRisk = "Anthropic may suspend or ban a Claude account it sees used outside its own apps. magpie sends requests through Claude Code, but Anthropic may still act on them; you use it at your own risk. Use an account you can afford to lose."
 
 // WorkBuddyRisk is what magpie says before a WorkBuddy or WorkBuddy AI
-// account is added, as the window does (WORKBUDDY_RISK in app.js).
+// account is added, as the window does (WORKBUDDY_RISK in riskmark.js).
 const WorkBuddyRisk = "Tencent may suspend a WorkBuddy account it sees used outside WorkBuddy. Accounts of the international build, WorkBuddy AI, have been banned after use through other agents (DeepSeek Harness among them), and changing an agent's prompt doesn't prevent it. Use an account you can afford to lose."
 
 // geminiCLIVersion is the Gemini CLI magpie says it is.
@@ -227,8 +229,19 @@ type googleLogin struct {
 	acct googleAccount
 }
 
-// googleLogins lists an app's accounts, the first in use first.
+// googleLogins lists an app's accounts the built-in serves, the first in
+// use first: none for one its plugin serves (Antigravity, retired), so
+// nothing here asks Google for its models, usage or requests.
 func googleLogins(agent string) []googleLogin {
+	if PluginServes(agent) {
+		return nil
+	}
+	return googleSavedLogins(agent)
+}
+
+// googleSavedLogins lists an app's saved accounts, the first in use first,
+// served or not: its mover reads them to carry them over.
+func googleSavedLogins(agent string) []googleLogin {
 	own, hasOwn := googleAccount{}, false
 	if agent == "gemini" {
 		own, hasOwn = geminiOwnLogin()
@@ -763,7 +776,7 @@ func (g googleAccount) needsProject(why string) error {
 	if g.own {
 		msg += " or GOOGLE_CLOUD_PROJECT in ~/.gemini/.env"
 	}
-	msg += ". A personal Google account is served to Antigravity instead: add it under Antigravity in magpie"
+	msg += ". A personal Google account is served to Antigravity instead: add it to Antigravity (local agy CLI), from magpie's Plugins page or with `magpie accounts add antigravity`"
 	if why != "" {
 		msg = why + " — " + msg
 	}
@@ -1373,7 +1386,8 @@ func (g googleAccount) pools(ctx context.Context, ws []QuotaWindow) []QuotaWindo
 	}
 	type group struct {
 		pool, about string
-		five        int // its 5 hours' window in out, which stand in for its models'; -1 without
+		five        int   // its 5 hours' window in out, which stand in for its models'; -1 without
+		all         []int // each of its windows in out
 	}
 	var shape []string // each group's name and buckets, for the log
 	for _, gr := range res.Groups {
@@ -1395,7 +1409,7 @@ func (g googleAccount) pools(ctx context.Context, ws []QuotaWindow) []QuotaWindo
 		if pool == "" {
 			continue
 		}
-		n, five := 0, -1
+		n, five, all := 0, -1, []int(nil)
 		for _, b := range gr.Buckets {
 			if b.Disabled {
 				continue
@@ -1426,11 +1440,12 @@ func (g googleAccount) pools(ctx context.Context, ws []QuotaWindow) []QuotaWindo
 			if w.Span == modelSpan && five < 0 {
 				five = len(out)
 			}
+			all = append(all, len(out))
 			out = append(out, w)
 			n++
 		}
 		if n > 0 {
-			groups = append(groups, group{pool, strings.ToLower(gr.DisplayName + " " + gr.Description), five})
+			groups = append(groups, group{pool, strings.ToLower(gr.DisplayName + " " + gr.Description), five, all})
 		}
 	}
 	own := map[string]bool{} // a model's own pool made below, by its name
@@ -1454,10 +1469,18 @@ func (g googleAccount) pools(ctx context.Context, ws []QuotaWindow) []QuotaWindo
 		// group), and folded into the family's pool its reading would be
 		// hidden behind the family's (runking on Discord). It is a pool of
 		// its own, named as Google names the model.
+		//
+		// A model read as another of the group's windows is drawing on
+		// the group all the same: with the group's week used up and its
+		// 5 hours not, Google gives each of its models the week's reading,
+		// and a pool of each model's own showed the group's week again
+		// beside it, one ring a model (stacofman on X).
 		for _, gr := range groups {
 			if gr.five >= 0 && !versioned(gr.pool) && strings.Contains(gr.about, strings.ToLower(ws[i].Family)) {
 				if sameReading(ws[i], out[gr.five]) {
 					ws[i].Pool = gr.pool
+				} else if j := slices.IndexFunc(gr.all, func(k int) bool { return k != gr.five && sameReading(ws[i], out[k]) }); j >= 0 {
+					ws[i].Pool, ws[i].Span = gr.pool, out[gr.all[j]].Span
 				} else if name := modelPool(ws[i]); name != "" {
 					ws[i].Pool = name
 					// its reading's span as its reset tells: Argon's,
@@ -1725,12 +1748,13 @@ func googleAccountOf(agent string) (Provider, bool) {
 	return googleProvider(ls[0].acct, ls[0].Plan), true
 }
 
-// googleAlsoOn is the app's accounts in use behind the first.
-func googleAlsoOn(agent string) []Provider {
+// googleAlsoOn is the app's accounts in use behind the first; withOff,
+// those turned off too, marked off.
+func googleAlsoOn(agent string, withOff bool) []Provider {
 	var out []Provider
 	for _, l := range googleLogins(agent) {
-		if !l.Active && l.On {
-			out = append(out, googleProvider(l.acct, l.Plan))
+		if !l.Active && (l.On || withOff) {
+			out = append(out, offIf(googleProvider(l.acct, l.Plan), !l.On))
 		}
 	}
 	return out

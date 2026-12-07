@@ -22,6 +22,8 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/json"
+	"html"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -57,6 +59,10 @@ type Options struct {
 	Kinds map[string]bool
 	// Model, where set, finds more in the texts to mask (model.go)
 	Model Model
+	// ModelGeneration is which build of Model this is: a plugin's model
+	// whose files or launcher changed (pii.Model's Generation) finds
+	// afresh what the old one found in a text sent before (sentSpans)
+	ModelGeneration string
 	// Route names where a request masked for a vendor may go (the gateway
 	// sets it: the providers a model, its fallbacks or a routing group's
 	// members are served by). A text sent on it before goes on it again
@@ -155,6 +161,10 @@ type rule struct {
 	// checks each
 	groups  []string
 	groupOK []func(string) bool
+	// may, where set, is a cheap scan that is true of any text the
+	// pattern can match, for a rule with no marker to look for: a run of
+	// 51 base58 letters
+	may func(string) bool
 }
 
 const (
@@ -178,6 +188,25 @@ var rules = append([]rule{
 	{kind: "API_KEY", re: lazyre.New(`(?:AKIA|ASIA)[0-9A-Z]{16}`), markers: []string{"AKIA", "ASIA"}, bound: alnum},
 	{kind: "API_KEY", re: lazyre.New(`(?:hf_[A-Za-z0-9]{30,}|gsk_[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{40,}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}|dop_v1_[a-f0-9]{64}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})`),
 		markers: []string{"hf_", "gsk_", "xai-", "npm_", "pypi-", "dop_v1_", "SG."}, bound: tokenCh},
+	// Cloudflare's: the scannable prefixes of a user token, an account
+	// token, a Global API Key and a Wrangler OAuth token (cfut_, cfat_,
+	// cfk_, cfoat_; 40 characters and a checksum,
+	// developers.cloudflare.com/fundamentals/api/get-started/token-formats),
+	// an Origin CA key (always v1.0-, two hex runs), and a tunnel token
+	// (base64 of {"a":account,"t":tunnel,"s":secret}, so it starts eyJhIjoi).
+	// The unprefixed older tokens and keys are 40 letters or 37 to 45 hex
+	// and have no shape of their own; they are masked by the name they sit
+	// under (secretNames).
+	{kind: "API_KEY", re: lazyre.New(`cf(?:ut|at|k|oat)_[A-Za-z0-9_-]{40,}`), markers: []string{"cfut_", "cfat_", "cfk_", "cfoat_"}, bound: tokenCh},
+	{kind: "API_KEY", re: lazyre.New(`v1\.0-[A-Za-z0-9]{16,}-[A-Za-z0-9]{40,}`), markers: []string{"v1.0-"}, bound: tokenCh},
+	{kind: "TOKEN", re: lazyre.New(`eyJhIjoi[A-Za-z0-9+/_-]{40,}={0,2}`), markers: []string{"eyJhIjoi"}, bound: tokenCh},
+	// X-Auth-Key (the Global API Key) and X-Auth-User-Service-Key (the
+	// Origin CA key) headers, whatever the key looks like
+	{kind: "SECRET", re: lazyre.New(`(?i)x-auth-(?:user-service-)?key["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9._-]{16,})`),
+		fold: []string{"x-auth-"}, ahead: 120, ok: notAVariable},
+	// An R2 Access Key ID (32 hex, the id of its API token) is an id and
+	// goes as written (TestIDsGoAsWritten); its Secret Access Key (64 hex)
+	// is masked under a secret's name.
 	{kind: "TOKEN", re: lazyre.New(`eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), markers: []string{"eyJ"}, bound: tokenCh},
 	// the password of user:password@host, or of :password@host as a Redis
 	// URL has it with no user
@@ -224,7 +253,7 @@ var rules = append([]rule{
 	{kind: "ID_CARD", re: lazyre.New(`[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`), bound: alnum, ok: chineseID, cat: catPersonal},
 	{kind: "PHONE", re: lazyre.New(`(?:\+?86[- ]?)?1[3-9]\d{9}`), bound: alnum, at: phoneAt, cat: catPersonal},
 	{kind: "BANK_CARD", re: lazyre.New(`[3-6]\d{3}(?:[ -]?\d{4}){2,3}(?:[ -]?\d{1,3})?`), bound: alnum, ok: luhn, cat: catPersonal},
-}, moreRules...)
+}, append(moreRules, cryptoRules...)...)
 
 // cjkPasswordNames are what a password is called in Chinese, Japanese and
 // Korean.
@@ -266,9 +295,11 @@ type fieldNames []struct{ re, marker string }
 // DB_PASSWORD, apiKey, x-api-key, client_secret.
 var secretNames = fieldNames{
 	{"password", "pass"}, {"passwd", "pass"},
+	// an exchange's API passphrase (OKX, Coinbase, KuCoin)
+	{"passphrase", "pass"},
 	{"secret", "secret"},
 	{"token", "token"},
-	{`api[_-]?key`, "key"}, {`access[_-]?key`, "key"}, {`private[_-]?key`, "key"},
+	{`api[_-]?key`, "key"}, {`access[_-]?key`, "key"}, {`private[_-]?key`, "key"}, {`priv[_-]?key`, "key"},
 	{"credential", "credential"},
 }
 
@@ -1143,6 +1174,9 @@ func ruleSpans(s string, o Options) []span {
 			if len(r.markers) > 0 && !containsAny(s, r.markers) {
 				continue
 			}
+			if r.may != nil && !r.may(s) {
+				continue
+			}
 			if len(r.fold) > 0 {
 				if lower == "" {
 					lower = lowerASCII(s)
@@ -1582,11 +1616,19 @@ func (r rule) takes(s string, a, b int, ok func(string) bool) bool {
 // value o allows is left as it is, and one of a kind o warns of is left
 // and told. o.Seen, where set, is told of each.
 //
+// Where one of two overlapping values is the user's own (a rule or a
+// word of theirs), what the other has past it is masked still, as a
+// value of its own (pastUsers): the user's rule adds to what is masked
+// and never stops magpie's from masking.
+//
 // The user's Masked words win over Never mask: a value on both lists is
 // masked, and so is a word inside a value Never mask lets go, since of
 // two things the user asked for the one that keeps the value from the
 // vendor is the safe one. Never mask wins over everything else, the
-// user's own rules too: a value it names is the exception to them.
+// user's own rules too: a value it names is the exception to them. It
+// holds from the next text on: a text sent masked on o.Route before
+// keeps its value masked, so a vendor's cache of it still matches
+// (allowkept.go).
 func apply(s string, found []span, put func(kind, v string) string, o Options) (string, int) {
 	if len(found) == 0 {
 		return s, 0
@@ -1613,16 +1655,40 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 	var b strings.Builder
 	last, next, n := 0, 0, 0 // next: where the next value may start
 	kept := 0                // the end of a value let go; only a word is masked before it
+	// a text sent on a route keeps what was masked in it before, Never
+	// mask added since or not (allowkept.go): its hash, once one is needed
+	remember := o.sent && o.Route != ""
+	var text uint64
+	textOf := func() uint64 {
+		if text == 0 {
+			text = keptText(o.Route, s) | 1
+		}
+		return text
+	}
+	nextBy := "" // the finder of the value that ends at next
 	for _, f := range found {
-		if f.start < next || f.start < kept && f.by != ByWord {
+		if f.start < next {
+			a, ok := pastUsers(s, f, next, nextBy)
+			if !ok {
+				continue
+			}
+			f.start = a
+		}
+		if f.start < kept && f.by != ByWord {
 			continue
 		}
 		v := s[f.start:f.end]
-		if f.by != ByWord && o.allows(v) {
+		kind := f.kind
+		if f.by == ByYours {
+			// a rule of the user's own lets its value go only written out
+			// in full, whatever the user named its kind
+			kind = ""
+		}
+		if f.by != ByWord && o.allows(kind, v) && (!remember || !maskedBefore(textOf(), v)) {
 			kept = max(kept, f.end)
 			continue
 		}
-		next = f.end
+		next, nextBy = f.end, f.by
 		act := o.Actions[f.kind]
 		if act != Warn && act != Block {
 			act = ""
@@ -1643,6 +1709,9 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 		} else {
 			b.WriteString(h.Placeholder)
 		}
+		if remember {
+			keepMasked(textOf(), v)
+		}
 		if o.Seen != nil {
 			o.Seen(h)
 		}
@@ -1652,14 +1721,89 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 	return b.String(), n
 }
 
-// allows says the user lets v go as written (Options.Allow).
-func (o Options) allows(v string) bool {
+// pastUsers is where the part of f, a value that starts before next, the
+// end of the value masked before it (found by winner), starts past that
+// value, with the separators there (/ . : and spaces) left out; false
+// when there is no such part of minCustomLen bytes or more, or neither
+// value is the user's own and f is not a known value. A user's rule for a
+// domain took "aaa.com.cn" out of https://aaa.com.cn/2dP9…vud/, and the
+// token another finder had from "cn/" on went as written, while with no
+// rule for the domain it was masked (LisonFan, #8552). A known value was
+// masked whole before, so none of it goes as written for starting in
+// another: the domain is known too once the rule has masked it, and stays
+// known with the rule taken out. Between magpie's other finders the first
+// and longest wins, as before.
+func pastUsers(s string, f span, next int, winner string) (int, bool) {
+	users := func(by string) bool { return by == ByYours || by == ByWord }
+	if f.end <= next || !users(f.by) && !users(winner) && f.by != ByKnown {
+		return 0, false
+	}
+	a := next
+	for a < f.end && s[a] < utf8.RuneSelf && !wordByte(s[a]) {
+		a++
+	}
+	return a, f.end-a >= minCustomLen
+}
+
+// allows says the user lets v, found as kind, go as written
+// (Options.Allow): one value in full, in any case, or a pattern with * in
+// it for a kind of host or route name met as it comes (*-singapore-*,
+// binedge-*; StringKe, #7973). A pattern needs minLiteral characters
+// besides its stars, or it is only the value it is written as: * alone
+// would let everything go. Nor does a pattern let a vendor's key or token
+// go (a rule's kind other than SECRET, a crypto wallet's, the user's own
+// rules'): a pattern meant for host names can match one by chance, so
+// only the key written out in full lets it go.
+func (o Options) allows(kind, v string) bool {
 	for _, a := range o.Allow {
-		if strings.EqualFold(strings.TrimSpace(a), v) {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		if strings.EqualFold(a, v) {
+			return true
+		}
+		if wildcard(a) && wildKind(kind) && wildcardEqual(a, v) {
 			return true
 		}
 	}
 	return false
+}
+
+// minLiteral is how many characters other than * a pattern on the Never
+// mask list has at least.
+const minLiteral = 4
+
+// wildcard says the Never mask value a is a pattern.
+func wildcard(a string) bool {
+	return strings.Contains(a, "*") && len(a)-strings.Count(a, "*") >= minLiteral
+}
+
+// wildKind says a pattern may let a value of kind go: personal data, a
+// network's names (kindCats), or a value the local model or a secret's
+// name found (SECRET).
+func wildKind(kind string) bool {
+	_, ok := kindCats[kind]
+	return ok || kind == "SECRET"
+}
+
+// wildcardEqual matches pattern, in which * stands for any run of
+// characters (none too), against v, ignoring case.
+func wildcardEqual(pattern, v string) bool {
+	parts := strings.Split(strings.ToLower(pattern), "*")
+	v = strings.ToLower(v)
+	if len(v) < len(parts[0])+len(parts[len(parts)-1]) || !strings.HasPrefix(v, parts[0]) || !strings.HasSuffix(v, parts[len(parts)-1]) {
+		return false
+	}
+	v = v[len(parts[0]) : len(v)-len(parts[len(parts)-1])]
+	for _, p := range parts[1 : len(parts)-1] {
+		k := strings.Index(v, p)
+		if k < 0 {
+			return false
+		}
+		v = v[k+len(p):]
+	}
+	return true
 }
 
 func containsAny(s string, subs []string) bool {
@@ -1677,6 +1821,15 @@ func containsAny(s string, subs []string) bool {
 // one back: API_KEY_k3v9x2mq, phone_b5puzbfv, PHONE_B5PUZBFV.
 var placeholderBody = lazyre.New(`[A-Za-z][A-Za-z0-9_]*_[A-Za-z2-7]{8}`)
 
+// The ways a model writes a placeholder's braces and the spaces in them
+// back: as given; percent-encoded, in a link's target; as an HTML page's
+// entities; escaped, as Markdown has a brace.
+var (
+	openBraces  = []string{`\{`, "{", "%7B", "%7b", "&#123;", "&#x7b;", "&#x7B;", "&lbrace;", "&lcub;"}
+	closeBraces = []string{`\}`, "}", "%7D", "%7d", "&#125;", "&#x7d;", "&#x7D;", "&rbrace;", "&rcub;"}
+	braceSpaces = []string{" ", "\t", "%20"}
+)
+
 // Restore puts the values back in s. escaped is for text that is itself
 // JSON (a tool call's arguments), where a value goes in escaped.
 //
@@ -1685,13 +1838,17 @@ var placeholderBody = lazyre.New(`[A-Za-z][A-Za-z0-9_]*_[A-Za-z2-7]{8}`)
 // braces, or changes the case. Any of those is put back too when what is
 // left names a placeholder this magpie made: its kind and the 8 of its
 // hash, which no other text has by chance (shensmart on Discord).
-func Restore(s string, escaped bool) string { return restore(s, escaped, nil) }
+func Restore(s string, escaped bool) string { return restore(s, escaped, nil, nil) }
 
 // restore is Restore, counting in put, when it isn't nil, each
-// placeholder it put a value back for.
-func restore(s string, escaped bool, put map[string]int) string {
+// placeholder it put a value back for, and in unresolved each placeholder
+// it no longer has a value for.
+func restore(s string, escaped bool, put map[string]int, unresolved *int) string {
 	mu.RLock()
 	defer mu.RUnlock()
+	if unresolved != nil {
+		*unresolved += unresolvedIn(s)
+	}
 	if len(values) == 0 {
 		return s
 	}
@@ -1703,7 +1860,10 @@ func restore(s string, escaped bool, put map[string]int) string {
 	last := 0
 	for _, m := range placeholderBody.FindAllStringIndex(s, -1) {
 		a, z := m[0], m[1]
-		if a < last || a > 0 && isWordByte(s[a-1]) || z < len(s) && isWordByte(s[z]) {
+		if a >= 2 && s[a-2] == '%' && s[a-1] == '7' && (s[a] == 'B' || s[a] == 'b') && a+1 < z && isLetter(s[a+1]) {
+			a++ // found from the B of a link's %7B
+		}
+		if a < last || a > 0 && isWordByte(s[a-1]) && !encodedBefore(s[:a]) || z < len(s) && isWordByte(s[z]) {
 			continue
 		}
 		p := canonical(s[a:z])
@@ -1711,7 +1871,7 @@ func restore(s string, escaped bool, put map[string]int) string {
 		if !ok {
 			continue
 		}
-		a, z = braces(s, a, z)
+		a, z, enc := braces(s, a, z)
 		if a < last {
 			continue
 		}
@@ -1719,6 +1879,12 @@ func restore(s string, escaped bool, put map[string]int) string {
 			put[p]++
 		}
 		b.WriteString(s[last:a])
+		switch enc {
+		case '%':
+			v = url.PathEscape(v)
+		case '&':
+			v = html.EscapeString(v)
+		}
 		if escaped {
 			v = jsonEscape(v)
 		}
@@ -1732,6 +1898,22 @@ func restore(s string, escaped bool, put map[string]int) string {
 	return b.String()
 }
 
+// unresolvedIn counts placeholders in s that values has no value for.
+// A canonical placeholder is enough to know magpie made one: its kind and
+// eight-letter hash are not ordinary text (canonical).
+func unresolvedIn(s string) int {
+	if !strings.Contains(s, "{{") || !strings.Contains(s, "_") {
+		return 0
+	}
+	n := 0
+	for _, p := range placeholderRe.FindAllString(s, -1) {
+		if _, ok := values[p]; !ok {
+			n++
+		}
+	}
+	return n
+}
+
 // canonical is the placeholder Mask wrote for body, whatever its case.
 func canonical(body string) string {
 	cut := len(body) - 8
@@ -1742,34 +1924,83 @@ func isWordByte(c byte) bool {
 	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_'
 }
 
+// encodedBefore says pre, the text before a placeholder's body, ends in
+// a percent-encoded brace, and the spaces after it, as a link's target
+// has them (%7B%7B%20): they end in a word's letters and digits, and the
+// body after them is a word of its own all the same.
+func encodedBefore(pre string) bool {
+	for strings.HasSuffix(pre, "%20") {
+		pre = pre[:len(pre)-3]
+	}
+	return len(pre) >= 3 && strings.EqualFold(pre[len(pre)-3:], "%7B")
+}
+
 // braces widens s[a:z], a placeholder's body, over the braces the model
 // wrote around it, and the spaces inside them: both of {{ and }}, or one
 // of them dropped ({{X} or {X}}), or just {{ or just }}. A single brace
-// on one side alone is the text's own ({X as in code) and stays.
-func braces(s string, a, z int) (int, int) {
-	la, l := a, 0
-	for la > 0 && (s[la-1] == ' ' || s[la-1] == '\t') {
-		la--
+// on one side alone is the text's own ({X as in code) and stays. A brace
+// may be written in any of openBraces' and closeBraces' ways, Markdown's
+// \{ only with a \} on the other side: alone, its backslash is a Windows
+// path's (C:\dir\{{X}}). enc is how the braces widened over were
+// encoded: '%' percent-encoded, '&' as HTML, so the value goes in the
+// same way, or 0.
+func braces(s string, a, z int) (int, int, byte) {
+	la, l, lenc, lmd := widen(s, a, -1, openBraces)
+	rz, r, renc, rmd := widen(s, z, 1, closeBraces)
+	if lmd && !rmd {
+		la, l, lenc, _ = widen(s, a, -1, openBraces[1:])
 	}
-	for l < 2 && la > 0 && s[la-1] == '{' {
-		la--
-		l++
+	if rmd && !lmd {
+		rz, r, renc, _ = widen(s, z, 1, closeBraces[1:])
 	}
-	rz, r := z, 0
-	for rz < len(s) && (s[rz] == ' ' || s[rz] == '\t') {
-		rz++
-	}
-	for r < 2 && rz < len(s) && s[rz] == '}' {
-		rz++
-		r++
-	}
+	var enc byte
 	if l == 2 || l == 1 && r >= 1 {
-		a = la
+		a, enc = la, lenc
 	}
 	if r == 2 || r == 1 && l >= 1 {
-		z = rz
+		z, enc = rz, max(enc, renc)
 	}
-	return a, z
+	return a, z, enc
+}
+
+// widen goes from i in s, back (dir -1) or on (1), over the spaces
+// inside a placeholder's braces and then up to two of the braces in bs.
+// It says where it ended, how many braces it went over, how they were
+// encoded (encodedAs) and whether one was Markdown's (bs[0]).
+func widen(s string, i, dir int, bs []string) (end, n int, enc byte, md bool) {
+	next := func(ts []string) string {
+		for _, t := range ts {
+			if dir < 0 && strings.HasSuffix(s[:i], t) || dir > 0 && strings.HasPrefix(s[i:], t) {
+				return t
+			}
+		}
+		return ""
+	}
+	for t := next(braceSpaces); t != ""; t = next(braceSpaces) {
+		i += dir * len(t)
+		if len(t) > 1 {
+			enc = '%'
+		}
+	}
+	for ; n < 2; n++ {
+		t := next(bs)
+		if t == "" {
+			break
+		}
+		i += dir * len(t)
+		enc = max(enc, encodedAs(t))
+		md = md || t[0] == '\\'
+	}
+	return i, n, enc, md
+}
+
+// encodedAs is how a brace written as t is encoded: '%', '&' or 0.
+func encodedAs(t string) byte {
+	switch t[0] {
+	case '%', '&':
+		return t[0]
+	}
+	return 0
 }
 
 // maxPlaceholder is the longest placeholder Mask writes: {{, a kind (a
@@ -1782,10 +2013,75 @@ const maxPlaceholder = len("{{") + maxKind + len("_") + 8 + len("}}")
 // no brace before it, a last word that starts as a placeholder this magpie
 // made does (PHO, PHONE_b5pu), or is one whose }} may still come.
 func partialTail(s string) int {
-	if n := braceTail(s); n > 0 {
+	if n := max(braceTail(s), encodedTail(s)); n > 0 {
 		return n
 	}
 	return max(wordTail(s), shapeTail(s))
+}
+
+// encodedTail is braceTail for braces written in another of openBraces'
+// and closeBraces' ways (%7B%7BAPI_, SECRET_k3v9x2mq%7D), read as the
+// braces they are, and for the start of one such brace the next piece
+// finishes (%7, &#12).
+func encodedTail(s string) int {
+	w := s[max(0, len(s)-3*maxPlaceholder-16):]
+	if !strings.ContainsAny(w, `%&\`) {
+		return 0
+	}
+	var plain []byte
+	var at []int // where each byte of plain starts in w
+	part := -1   // where the start of a brace the next piece finishes is
+	tokens := [][]string{openBraces, closeBraces, braceSpaces}
+	for j := 0; j < len(w); {
+		var c byte
+		n := 0
+		for k, ts := range tokens {
+			for _, t := range ts {
+				if len(t) > 1 && strings.HasPrefix(w[j:], t) {
+					c, n = "{} "[k], len(t)
+					break
+				}
+			}
+			if n > 0 {
+				break
+			}
+		}
+		if n == 0 {
+			for _, ts := range tokens[:2] {
+				for _, t := range ts {
+					if len(t) > len(w)-j && strings.HasPrefix(t, w[j:]) {
+						part = j
+					}
+				}
+			}
+			if part >= 0 {
+				break
+			}
+			c, n = w[j], 1
+		}
+		plain = append(plain, c)
+		at = append(at, j)
+		j += n
+	}
+	if part < 0 {
+		if n := braceTail(string(plain)); n > 0 {
+			return len(w) - at[len(plain)-n]
+		}
+		return 0
+	}
+	// the start of a brace held, and what is before it as braceTail
+	// would hold it: {{X} with %7 to come, which may be its last brace
+	hold := len(w) - part
+	if n := braceTail(string(plain)); n > 0 {
+		hold = len(w) - at[len(plain)-n]
+	}
+	at = append(at, part)
+	for _, c := range []byte("{} ") {
+		if n := braceTail(string(append(plain, c))); n > 0 {
+			hold = max(hold, len(w)-at[len(plain)+1-n])
+		}
+	}
+	return hold
 }
 
 // braceTail is a tail from {, or {{, on: then spaces, a placeholder's body

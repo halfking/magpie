@@ -113,6 +113,29 @@
      }
     }
    ]
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "magpie",
+     "item": "https://usemagpie.ai/zh/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "文档",
+     "item": "https://usemagpie.ai/docs/zh/start"
+    },
+    {
+     "@type": "ListItem",
+     "position": 3,
+     "name": "Mistral 接入 Claude Code、Codex、Gemini CLI 和 OpenCode",
+     "item": "https://usemagpie.ai/docs/zh/mistral"
+    }
+   ]
   }
  ]
 }
@@ -236,7 +259,7 @@ magpie opencode mistral/mistral-large-4</pre></div>
 
     <h2 id="cost"><a class="anchor" href="#cost">Vibe、费用与用量</a></h2>
     <ul>
-      <li><b>Vibe 月度额度。</b>Le Chat 套餐（Pro、Student 或 Team）附带一个月的 Mistral Vibe。它的 Vibe Key 那一行会显示本月额度用了多少（按 Mistral 计费的币种）、什么时候重置，以及套餐名称。</li>
+      <li><b>Vibe 月度额度。</b>Le Chat 套餐（Pro、Student 或 Team）附带一个月的 Mistral Vibe。它的 Vibe Key 那一行会显示本月额度用了多少（按 Mistral 计费的币种）、什么时候重置，以及套餐名称。从 12 月 1 日起，Mistral 只把通过 Mistral 自己的 Vibe 发出的使用计入 Vibe 月度额度，所以这一行也会显示组织的 API 月度额度：magpie 直接用这个 Key 发出的请求计入它。想用 Vibe 月度额度，请在插件页安装 Mistral Vibe 插件，它通过 Vibe 本身来用你的套餐。</li>
       <li><b>API 月度额度。</b>在控制台创建的 Studio Key 显示组织的 API 额度，名为 “API · Month”，和 Vibe 的额度分开。额度是整个组织的，所以同一个组织的每个 Key 显示的数字都一样。没有额度的 Key 不显示卡片。</li>
       <li><b>按量付费。</b>开了按量付费时，超出额度的部分照常计费而不会被停掉，所以用完当月额度也不会让这个 Key 的模型停用。</li>
       <li><b>缓存 token。</b>回复里报告了缓存命中的提示 token 时，<span class="ui">用量</span> 页会把它们和其余的提示分开统计。</li>
@@ -262,6 +285,8 @@ magpie provider fallback mistral deepseek/deepseek-v4-pro</pre></div>
       <li><b>检查 Key。</b><code>magpie provider test mistral</code> 会向每个接口发一个很小的请求，或者发给你指定的每个模型。加上 <code>--as codex</code> 或 <code>--as claude-code</code>，就按那个工具的方式发送。</li>
     </ul>
 
+    <p><a href="/docs/zh/groq">Groq 接入 Claude Code、Codex 等 Agent</a></p>
+
     <h2 id="faq"><a class="anchor" href="#faq">常见问题</a></h2>
     <h3>怎么在 Claude Code 里用 Mistral？</h3>
     <p>在 magpie 里添加 Mistral API Key（供应商、添加供应商、Mistral），然后在 Claude Code 那一行选一个 Mistral 模型，比如 <code>mistral-large-4</code>，或者运行 <code>magpie claude mistral/mistral-large-4</code>。Mistral 只提供 Chat Completions 接口，所以 magpie 把 Claude Code 的 Anthropic Messages 请求转换后发到 <code>https://api.mistral.ai/v1</code>，再把回复转换回来，思考内容也一样。</p>
@@ -276,7 +301,7 @@ magpie provider fallback mistral deepseek/deepseek-v4-pro</pre></div>
     <h3>magpie 能显示 Le Chat 套餐的 Vibe 额度吗？</h3>
     <p>能。Le Chat 套餐（Pro、Student 或 Team）的 Vibe Key 会显示本月 Vibe 额度用了多少、按 Mistral 计费的币种计、什么时候重置，以及套餐名称。在控制台创建的 Studio Key 则显示组织的 API 额度，名为 “API · Month”。</p>
 
-    <p><b>按供应商：</b><a href="/docs/zh/deepseek">DeepSeek</a> · <a href="/docs/zh/kimi">Kimi 与 Kimi Code</a> · <a href="/docs/zh/glm">GLM 编程套餐</a> · <a href="/docs/zh/qwen">通义千问</a> · <a href="/docs/zh/minimax">MiniMax</a> · <a href="/docs/zh/gemini">Gemini</a> · <a href="/docs/zh/grok">Grok</a> · <a href="/docs/zh/openrouter">OpenRouter</a> · <a href="/docs/zh/copilot">GitHub Copilot</a> · <a href="/docs/zh/ollama">Ollama</a></p>
+    <p><b>按供应商：</b><a href="/docs/zh/deepseek">DeepSeek</a> · <a href="/docs/zh/kimi">Kimi 与 Kimi Code</a> · <a href="/docs/zh/glm">GLM 编程套餐</a> · <a href="/docs/zh/volcengine">火山方舟</a> · <a href="/docs/zh/tencent-cloud">腾讯云</a> · <a href="/docs/zh/baidu-qianfan">百度千帆</a> · <a href="/docs/zh/siliconflow">硅基流动</a> · <a href="/docs/zh/modelscope">魔搭</a> · <a href="/docs/zh/huaweicloud">华为云 MaaS</a> · <a href="/docs/zh/xiaomi-mimo">小米 MiMo</a> · <a href="/docs/zh/stepfun">阶跃星辰</a> · <a href="/docs/zh/longcat">LongCat</a> · <a href="/docs/zh/qwen">通义千问</a> · <a href="/docs/zh/minimax">MiniMax</a> · <a href="/docs/zh/anthropic">Anthropic</a> · <a href="/docs/zh/openai">OpenAI</a> · <a href="/docs/zh/gemini">Gemini</a> · <a href="/docs/zh/grok">Grok</a> · <a href="/docs/zh/openrouter">OpenRouter</a> · <a href="/docs/zh/copilot">GitHub Copilot</a> · <a href="/docs/zh/ollama">Ollama</a></p>
     <p style="margin-top:48px">各个工具的指南：<a href="/docs/zh/claude-code-models">Claude Code 接入其他模型</a>、<a href="/docs/zh/codex-models">Codex 接入其他模型</a>、<a href="/docs/zh/gemini-cli-models">Gemini CLI 接入其他模型</a>、<a href="/docs/zh/opencode-models">OpenCode 接入其他模型</a>。遇到问题可以在 <a href="https://discord.gg/vGSnD3ZKQF">Discord</a> 提问。</p>
   </article>
 </main>

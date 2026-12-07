@@ -48,10 +48,58 @@ type biliURLLane struct {
 // zedThrough is agent.ZedThrough; a var for tests, which save no key.
 var zedThrough = agent.ZedThrough
 
+// Hermes has a plugin of bili's (bili plugin install hermes), but it
+// routes Hermes's traffic by setting HTTPS_PROXY in Hermes's process
+// alone (hermes-plugin/__init__.py apply_env), and magpie's provider is at
+// http://127.0.0.1, which that never takes: the plugin would add its
+// tools while nothing folds. So Hermes goes through the /bili/ prefix as
+// Zed does: agent.HermesThrough puts the base_url of magpie's entries, in
+// every profile that has them, behind it, which a sync and a pick keep
+// (Duckb7si on X).
+
 var biliURLLanes = map[string]biliURLLane{
 	"zed": {
 		on:  func(a *agent.Agent) bool { return strings.HasPrefix(agent.ZedURL(a), biliPrefix) },
 		set: func(a *agent.Agent, prefix string) error { return zedThrough(a, prefix) },
+	},
+	"hermes": {
+		on:  func(a *agent.Agent) bool { return strings.HasPrefix(agent.HermesURL(a), biliPrefix) },
+		set: agent.HermesThrough,
+	},
+	// dsh's own plugin for bili (dsh plugin add billion-context) rides proxy
+	// settings of dsh's process, which magpie's http://127.0.0.1 route never
+	// takes; its route's baseURL is editable, so it goes through the prefix
+	// as Hermes does, in every profile (VantH_off on X).
+	"dsh": {
+		on:  func(a *agent.Agent) bool { return strings.HasPrefix(agent.DshURL(a), biliPrefix) },
+		set: agent.DshThrough,
+	},
+	// PI-Desktop has no plugin of bili's, and its host loads no Pi package
+	// (only extensions in ~/.pi/agent/extensions it was told to trust), so
+	// bili's Pi plugin never reaches it; the base_url of magpie's row in
+	// its providers is an address its Settings edits, and goes through the
+	// prefix (connor_yang on Discord).
+	"pi-desktop": {
+		on:  func(a *agent.Agent) bool { return strings.HasPrefix(agent.PIDesktopURL(a), biliPrefix) },
+		set: agent.PIDesktopThrough,
+	},
+	// Qoder and Qoder CN: only magpie's provider, a BYOK one, takes the
+	// prefix; Qoder's own subscription traffic is encrypted, which bili
+	// can't fold (bili's README, #7884).
+	"qoder": {
+		on:  func(a *agent.Agent) bool { return strings.HasPrefix(agent.QoderURL(a), biliPrefix) },
+		set: agent.QoderThrough,
+	},
+	"qoder-cn": {
+		on:  func(a *agent.Agent) bool { return strings.HasPrefix(agent.QoderURL(a), biliPrefix) },
+		set: agent.QoderThrough,
+	},
+	// Grok Build writes one magpie model table per catalog model, each with
+	// its own base_url. A local proxy's prefix in those addresses keeps
+	// billion-context folding the session across model picks and syncs (#8369).
+	"grok": {
+		on:  func(a *agent.Agent) bool { return strings.HasPrefix(agent.GrokURL(a), biliPrefix) },
+		set: agent.GrokThrough,
 	},
 }
 
@@ -77,6 +125,48 @@ var biliServer struct {
 	sync.Mutex
 	ctx    context.Context
 	cancel context.CancelFunc
+	// done is closed when it has exited; heard is when it last answered,
+	// or was started
+	done  chan struct{}
+	heard time.Time
+}
+
+// biliDeadAfter is how long magpie's own bili start, still running, may
+// go without answering before it is taken for stuck and started again. A
+// bili busy for a few seconds (a fold, a large session read on its one
+// thread) misses a health check while it still serves the replies in
+// flight through it; ending it then cut every one of them short, which an
+// agent reads as the proxy closing the connection (connor_yang on
+// Discord: PI-Desktop's "other side closed" through bili's /bili/ prefix).
+// A var for tests.
+var biliDeadAfter = 3 * time.Minute
+
+// biliAnswers waits up to d for bili start to answer at biliOrigin,
+// giving up early when done, its process having exited, is closed.
+func biliAnswers(done chan struct{}, d time.Duration) bool {
+	for end := time.Now().Add(d); ; {
+		if biliServing() {
+			return true
+		}
+		if !time.Now().Before(end) {
+			return false
+		}
+		select {
+		case <-done:
+			return biliServing()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+// exited is whether done, a bili start's, is closed.
+func exited(done chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
 
 func biliServeLog() string { return filepath.Join(settings.Dir(), "bili-start.log") }
@@ -90,12 +180,24 @@ var biliServe = func(bin string) error {
 	biliServer.Lock()
 	defer biliServer.Unlock()
 	if biliServing() {
+		biliServer.heard = time.Now()
 		return nil
 	}
 	if biliServer.cancel != nil {
-		// magpie's own, which stopped answering
+		// magpie's own, which didn't answer: still running, it is busy or
+		// starting and is waited for, unless it has gone unanswered past
+		// biliDeadAfter; ended only when it exited or is stuck
+		if !exited(biliServer.done) {
+			if biliAnswers(biliServer.done, biliWait) {
+				biliServer.heard = time.Now()
+				return nil
+			}
+			if !exited(biliServer.done) && time.Since(biliServer.heard) < biliDeadAfter {
+				return fmt.Errorf("bili start is running but didn't answer at %s yet", biliOrigin)
+			}
+		}
 		biliServer.cancel()
-		biliServer.cancel = nil
+		biliServer.cancel, biliServer.done = nil, nil
 	}
 	parent := biliServer.ctx
 	if parent == nil {
@@ -124,19 +226,17 @@ var biliServe = func(bin string) error {
 		out.Close()
 		close(done)
 	}()
-	biliServer.cancel = cancel
-	for end := time.Now().Add(biliWait); time.Now().Before(end); {
-		if biliServing() {
-			return nil
-		}
-		select {
-		case <-done:
-			end = time.Time{}
-		case <-time.After(250 * time.Millisecond):
-		}
+	biliServer.cancel, biliServer.done, biliServer.heard = cancel, done, time.Now()
+	if biliAnswers(done, biliWait) {
+		return nil
+	}
+	if !exited(done) {
+		// still starting (bili reads its sessions first): kept, and
+		// waited for again from the next check
+		return fmt.Errorf("bili start is running but didn't answer at %s yet", biliOrigin)
 	}
 	cancel()
-	biliServer.cancel = nil
+	biliServer.cancel, biliServer.done = nil, nil
 	said, _ := os.ReadFile(biliServeLog())
 	why := lastLines(strings.TrimSpace(string(said)), 3)
 	if why == "" {
@@ -152,7 +252,7 @@ var biliStop = func() {
 	defer biliServer.Unlock()
 	if biliServer.cancel != nil {
 		biliServer.cancel()
-		biliServer.cancel = nil
+		biliServer.cancel, biliServer.done = nil, nil
 	}
 }
 
@@ -211,7 +311,14 @@ func keepBiliServe(ctx context.Context) {
 		return
 	}
 	bin := biliPath()
-	if bin == "" || biliServing() {
+	if bin == "" {
+		return
+	}
+	if biliServing() {
+		// the answer biliDeadAfter counts from
+		biliServer.Lock()
+		biliServer.heard = time.Now()
+		biliServer.Unlock()
 		return
 	}
 	if err := biliServe(bin); err != nil {

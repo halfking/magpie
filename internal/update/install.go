@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/lazyre"
 )
 
 // The Windows app is one exe with no installer, and the site's download
@@ -38,10 +39,22 @@ import (
 // administrator, and its login item and PATH are the user's own, so a
 // copy in Program Files would need an administrator for every update.
 //
+// A copy still named as the site's download (magpie-windows-amd64.exe,
+// magpie-windows-amd64 (1).exe) is a download wherever it is kept: a
+// browser set to save into D:\下载, or a download moved into a folder of
+// the user's own and updated in place there. Run like that, a deleted
+// download was a deleted magpie, and each copy opened was an app of its
+// own to Windows, with its own Start menu and taskbar entries
+// (@XBJNTMs2mDbsvPH on X). So it asks the same question the first time.
+// Cancel there is kept (HKCU\Software\magpie, NotInstalled): that copy
+// runs where it is from then on and is never asked about again. Outside
+// a download folder it is only ever installed through the dialog, which
+// the user sees.
+//
 // It is left alone, and runs where it is as before, when it runs from
-// anywhere else (a folder the user chose: D:\Tools, a USB drive), when it
-// is portable (a data folder or .portable file beside it, appdir), or
-// with MAGPIE_NO_INSTALL=1.
+// anywhere else under a name of its own (D:\Tools\magpie.exe, a USB
+// drive), when it is portable (a data folder or .portable file beside
+// it, appdir), or with MAGPIE_NO_INSTALL=1.
 
 // NoInstallEnv, set to 1, keeps a magpie run from Downloads there.
 const NoInstallEnv = "MAGPIE_NO_INSTALL"
@@ -75,7 +88,31 @@ var (
 	// chosen); recordDir keeps it
 	recordedDir = readInstallDir
 	recordDir   = writeInstallDir
+	// declinedExe is the download kept outside a download folder that
+	// the user would rather not install (Cancel); declineExe keeps it
+	declinedExe = readDeclined
+	declineExe  = writeDeclined
 )
+
+// downloadName is the name the site's Windows download has, with the
+// suffix a browser adds to a second one: magpie-windows-amd64.exe,
+// magpie-windows-arm64 (1).exe.
+var downloadName = lazyre.New(`(?i)^magpie-windows-(amd64|arm64)\b[^\\/]*\.exe$`)
+
+// isDownload says whether exe is a download Settle installs: one in a
+// folder downloads land in, or one kept elsewhere under the download's
+// name that the user hasn't declined to install. ask is whether the
+// latter can be asked about; it is never installed unasked.
+func isDownload(exe string, ask bool) bool {
+	if downloadFolder(filepath.Dir(exe)) {
+		return true
+	}
+	if !ask || !downloadName.MatchString(filepath.Base(exe)) {
+		return false
+	}
+	d := declinedExe()
+	return d == "" || !samePath(exe, d)
+}
 
 // AskFolder, when set, asks the user where to install the download,
 // offering suggest, a folder: it answers the folder chosen, which check
@@ -178,17 +215,69 @@ func installed() (to string, ok bool) {
 	var chosen string
 	if d := recordedDir(); d != "" && filepath.IsAbs(d) {
 		chosen = filepath.Join(d, exeName)
-		if exists(chosen) {
+		if exists(chosen) || restoreAside(chosen) {
 			return chosen, true
 		}
 	}
-	if exists(def) {
+	if exists(def) || restoreAside(def) {
 		return def, true
 	}
 	if chosen != "" {
 		return chosen, false
 	}
 	return def, false
+}
+
+// InstalledApp is the Windows app Settle installed, where it is: in the
+// folder the user chose, else the default; "" when neither has it, and off
+// Windows. Unlike installed, it only looks: nothing kept aside is put back.
+func InstalledApp() string {
+	def := installTarget()
+	if def == "" {
+		return ""
+	}
+	if d := recordedDir(); d != "" && filepath.IsAbs(d) {
+		if p := filepath.Join(d, exeName); exists(p) {
+			return p
+		}
+	}
+	if exists(def) {
+		return def
+	}
+	return ""
+}
+
+// restoreAside puts back the copy an update kept aside of exe when exe is
+// gone, and says whether it did: what an update ended between moving the
+// running exe aside and moving the new version in left (moveAside, which
+// keepAside falls back to and which every update did before it), with
+// nothing at the login item's path to start. Of several, the newest.
+func restoreAside(exe string) bool {
+	if _, err := os.Lstat(exe); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	olds, _ := filepath.Glob(exe + ".old-*")
+	olds = append([]string{exe + ".old"}, olds...)
+	var best string
+	var bestV uint64
+	for _, o := range olds {
+		fi, err := os.Stat(o)
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+			continue
+		}
+		if v := fileVersion(o); best == "" || v > bestV {
+			best, bestV = o, v
+		}
+	}
+	if best == "" {
+		return false
+	}
+	if err := moveIn(best, exe); err != nil {
+		log.Printf("install: putting %s back from %s: %v", exe, filepath.Base(best), err)
+		return false
+	}
+	log.Printf("install: %s was missing; put back from %s", exe, filepath.Base(best))
+	return true
 }
 
 // Settle installs the desktop app run from a download folder (see
@@ -218,13 +307,19 @@ func Settle() (from, to string) {
 // exe where it is.
 func settle(exe string) (string, error) {
 	to, ok := installed()
-	if to == "" || samePath(exe, to) || !downloadFolder(filepath.Dir(exe)) || portableData() != "" {
+	if to == "" || samePath(exe, to) || !isDownload(exe, ok || AskFolder != nil) || portableData() != "" {
 		return "", nil
 	}
 	if !ok {
 		dir := filepath.Dir(to)
 		if AskFolder != nil {
 			if dir = AskFolder(dir, Installable); dir == "" {
+				if !downloadFolder(filepath.Dir(exe)) {
+					// kept where the user put it: not asked again
+					if err := declineExe(exe); err != nil {
+						log.Println("install: keeping the answer:", err)
+					}
+				}
 				return "", nil
 			}
 		}
@@ -325,6 +420,9 @@ func copyBeside(exe, to string) (string, error) {
 		return "", err
 	}
 	_, err = io.Copy(f, src)
+	if err == nil {
+		err = f.Sync() // on disk before it is renamed in
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -341,8 +439,7 @@ func copyBeside(exe, to string) (string, error) {
 // once the installed one has said it. When to can't be started, this one
 // runs on.
 func Forward(from, to string) error {
-	marker := filepath.Join(os.TempDir(), fmt.Sprintf("magpie-installed-%d", os.Getpid()))
-	os.Remove(marker)
+	marker := markerPath(fmt.Sprintf("magpie-installed-%d", os.Getpid()), to)
 	defer os.Remove(marker)
 	var env []string
 	for _, e := range os.Environ() {
@@ -403,7 +500,7 @@ func forwards(exe string) bool {
 		return false
 	}
 	to, ok := installed()
-	return ok && !samePath(exe, to) && downloadFolder(filepath.Dir(exe)) && portableData() == ""
+	return ok && !samePath(exe, to) && isDownload(exe, true) && portableData() == ""
 }
 
 // samePath says whether two paths name the same file, Windows' way: in

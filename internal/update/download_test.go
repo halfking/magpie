@@ -151,6 +151,45 @@ func TestDownloadResumedFileIsStillChecked(t *testing.T) {
 	}
 }
 
+// A 206 whose Content-Range doesn't start where the ask did (usemagpie.ai
+// sent "bytes NaN-NaN/n", JohnnyN70389377 on X) is not laid after what was
+// kept and is not a failure: the file is asked for whole.
+func TestDownloadBadContentRangeIsFetchedWhole(t *testing.T) {
+	quickRetries(t)
+	body := bytes.Repeat([]byte("magpie"), 50<<10)
+	sum := sha256.Sum256(body)
+	var ranges []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ranges = append(ranges, r.Header.Get("Range"))
+		if len(ranges) == 1 {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			w.Write(body[:1000])
+			w.(http.Flusher).Flush()
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			conn.Close()
+			return
+		}
+		if r.Header.Get("Range") != "" {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes NaN-NaN/%d", len(body)))
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write(body[1000:])
+			return
+		}
+		w.Write(body)
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "magpie.new")
+	if err := download(context.Background(), Asset{URL: srv.URL, SHA256: hex.EncodeToString(sum[:])}, path); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"", "bytes=1000-", ""}; !slices.Equal(ranges, want) {
+		t.Fatalf("ranges asked = %q, want %q", ranges, want)
+	}
+	if b, _ := os.ReadFile(path); !bytes.Equal(b, body) {
+		t.Fatalf("file has %d bytes, not the release's", len(b))
+	}
+}
+
 // A connection dropped before any answer (EOF at the connect, what the
 // reporter's Windows box got from GitHub's asset host) is tried again
 // every time retryWaits allows, and the error that ends it names the file
@@ -269,6 +308,19 @@ func TestDownloadStallIsTriedAgain(t *testing.T) {
 	}
 }
 
+// countingTransport counts the tries the client made: a try the stall
+// timer broke off before the request left the machine is a try all the
+// same, and the server never sees it (#8085).
+type countingTransport struct {
+	base http.RoundTripper
+	n    atomic.Int32
+}
+
+func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.n.Add(1)
+	return c.base.RoundTrip(r)
+}
+
 // A stall that never ends is the network's, said so: tried every time
 // retryWaits allows, and the error names what happened.
 func TestDownloadStallEveryTimeSaysSo(t *testing.T) {
@@ -276,9 +328,19 @@ func TestDownloadStallEveryTimeSaysSo(t *testing.T) {
 	old := stallAfter
 	stallAfter = 50 * time.Millisecond
 	t.Cleanup(func() { stallAfter = old })
-	var tries atomic.Int32
+	// the tries are counted in the client, not in the server: a try the
+	// stall timer broke off before the request left the machine never
+	// reaches the handler, and on a busy machine that is one try of the
+	// six (#8085). What this test asserts is that every try was made
+	// and that the stall was said so, and a try that never left the
+	// machine is a try.
+	oldClient := client
+	tries := &countingTransport{base: oldClient.Transport}
+	with := *oldClient
+	with.Transport = tries
+	client = &with
+	t.Cleanup(func() { client = oldClient })
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tries.Add(1)
 		<-r.Context().Done() // no answer at all
 	}))
 	defer srv.Close()
@@ -288,7 +350,7 @@ func TestDownloadStallEveryTimeSaysSo(t *testing.T) {
 	if err == nil || !Network(err) || !errors.Is(err, errStalled) || ctx.Err() != nil {
 		t.Fatalf("err = %v, want a stall", err)
 	}
-	if n := int(tries.Load()); n != len(retryWaits)+1 {
+	if n := int(tries.n.Load()); n != len(retryWaits)+1 {
 		t.Fatalf("tries = %d, want %d", n, len(retryWaits)+1)
 	}
 }
@@ -296,15 +358,18 @@ func TestDownloadStallEveryTimeSaysSo(t *testing.T) {
 // A download still moving, however slowly, is never ended by a total time
 // (#5572: the 83 MB Windows exe under ~140 KB/s failed at the client's 10
 // minutes). Here the feed's client gives up after 300ms and the body
-// takes ~1.2s, a byte every 100ms well inside the stall's while: one try
-// reads it whole, with no break and no retry.
+// takes ~3.5s, longer than the stall's 3s too, so only a stall clock
+// that each block starts again lets it through; a block comes every
+// 150ms, which leaves a loaded machine 2.85s for any one gap (#8467: a
+// gap over 1s broke the try off when the stall was 1s). One try reads it
+// whole, with no break and no retry.
 func TestDownloadSlowButMovingOutlastsTheClientTimeout(t *testing.T) {
 	quickRetries(t)
 	oldStall, oldClient := stallAfter, client
-	stallAfter = time.Second
+	stallAfter = 3 * time.Second
 	client = &http.Client{Timeout: 300 * time.Millisecond, Transport: oldClient.Transport}
 	t.Cleanup(func() { stallAfter, client = oldStall, oldClient })
-	const chunk, chunks = 4 << 10, 12
+	const chunk, chunks = 4 << 10, 24
 	body := make([]byte, chunk*chunks)
 	for i := range body {
 		body[i] = byte(i * 11)
@@ -319,7 +384,7 @@ func TestDownloadSlowButMovingOutlastsTheClientTimeout(t *testing.T) {
 				return
 			}
 			w.(http.Flusher).Flush()
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(150 * time.Millisecond)
 		}
 	}))
 	defer srv.Close()

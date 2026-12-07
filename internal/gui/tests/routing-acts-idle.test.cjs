@@ -33,7 +33,7 @@ const seats = provs.map(([id, name, ic, kind], i) => ({
   tally: { tried: 10, ok: 10, fails: {}, last: now - (i + 1) * 60e3 },
 }));
 const tallies = {};
-for (const { seat, tally } of seats) tallies[JSON.stringify([seat.provider, seat.who])] = { ...seat, ...tally, models: [seat.model] };
+for (const { seat, tally } of seats) tallies[JSON.stringify(seat.plan ? [seat.provider, seat.who, seat.plan.toLowerCase()] : [seat.provider, seat.who])] = { ...seat, ...tally, models: [seat.model] };
 const order = seats.map((s) => s.seat);
 const routes = [{ id: 1, seq: 1, time: iso(now - 20e3), agent: "codex", model: "m0", provider: "codex", done: true, status: 200, ms: 4200, order,
   tries: [{ id: "codex@a", model: "m0", start: iso(now - 20e3), done: true, ms: 4100, status: 200 }] }];
@@ -56,7 +56,7 @@ function serve(lang, asked) {
     if (url.pathname === "/api/groups") return json({ models: [], groups: [], pools: [] });
     if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway: { running: true, window: true, url: "http://127.0.0.1:3999" } });
     if (url.pathname.startsWith("/api/")) return json({});
-    if (url.pathname.startsWith("/icons/")) asked.push(url.pathname);
+    if (url.pathname.startsWith("/icons/") && url.pathname !== "/icons/favicon.svg") asked.push(url.pathname);
     const file = path.join(assets, url.pathname === "/" ? "index.html" : url.pathname);
     const contentType = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" }[path.extname(file)];
     // as the app's server sends them (revalidated): asked again each time
@@ -87,6 +87,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           // the countdown redraws the list each second: wait out three of
           // its drawings, counted by the clock it shows changing
           const before = asked.length;
+          assert.equal(await page.evaluate(() => fetch("/icons/favicon.svg").then((response) => response.ok)), true);
           const ticks = await page.evaluate(() => new Promise((done) => {
             let n = 0;
             const seen = new MutationObserver(() => n++);

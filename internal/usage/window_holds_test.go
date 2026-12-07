@@ -310,6 +310,65 @@ func TestWindowHoldsLeavesOutCallsPaidOtherwise(t *testing.T) {
 	}
 }
 
+// tmr11235 on X: Antigravity's Claude & GPT pool read none left for a
+// day, and every Gemini row said "not enough data", since a Gemini call
+// answered meanwhile looked paid from credits the account doesn't have.
+// A call drew on the window that ran dry only when that window counts it.
+func TestWindowHoldsDryPoolLeavesTheOtherPoolsReckoned(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) *time.Time { x := now.Add(d); return &x }
+	day, five, week := 24*time.Hour, 5*time.Hour, 7*24*time.Hour
+	qs := []provider.SubscriptionQuota{{Provider: "agy-cli", User: "u@x.com", ReadAt: &now, Windows: []provider.QuotaWindow{
+		{Name: "Gemini 3 Pro", Model: "gemini-3-pro", Family: "Gemini", Pool: "Gemini", Used: 86, ResetsAt: at(5 * day)},
+		{Name: "Claude Sonnet 4.6", Model: "claude-sonnet-4-6", Family: "Claude", Pool: "Claude & GPT", Used: 100, ResetsAt: at(5 * day)},
+		{Name: "5 hours", Pool: "Gemini", Span: five, Aside: true, Used: 8, ResetsAt: at(4 * time.Hour)},
+		{Name: "7 days", Pool: "Gemini", Span: week, Aside: true, Used: 86, ResetsAt: at(5 * day)},
+		{Name: "7 days", Pool: "Claude & GPT", Span: week, Aside: true, Used: 100, ResetsAt: at(5 * day)},
+	}}}
+	pt := func(ago time.Duration, left float64, reset time.Duration) provider.QuotaPoint {
+		return provider.QuotaPoint{At: now.Add(-ago), Left: left, ResetsAt: at(reset)}
+	}
+	hist := []provider.QuotaHistory{{Provider: "agy-cli", User: "u@x.com", Lines: []provider.QuotaLine{
+		{Name: "Gemini · 5 hours", Points: []provider.QuotaPoint{pt(time.Hour, 100, 4*time.Hour), pt(time.Minute, 92, 4*time.Hour)}},
+		{Name: "Gemini · 7 days", Points: []provider.QuotaPoint{pt(2*day, 100, 5*day), pt(day, 40, 5*day), pt(time.Minute, 14, 5*day)}},
+		{Name: "Claude & GPT · 7 days", Points: []provider.QuotaPoint{pt(2*day, 100, 5*day), pt(30*time.Hour, 5, 5*day), pt(day, 0, 5*day), pt(time.Minute, 0, 5*day)}},
+	}}}
+	call := func(ago time.Duration, model string, status int) Record {
+		return Record{Time: now.Add(-ago), Provider: "agy-cli", ProviderAccount: "u@x.com", Model: model, Input: 1000, Status: status}
+	}
+	calls := []Record{
+		call(40*time.Hour, "claude-sonnet-4-6", 200),
+		call(20*time.Hour, "gemini-3-pro", 200), // in Claude & GPT's dry day
+		call(30*time.Minute, "gemini-3-pro", 200),
+		{Time: now.Add(-10 * time.Hour), Provider: "agy-cli", ProviderAccount: "u@x.com", Model: "claude-sonnet-4-6", Status: 429}, // turned away: no credits
+	}
+	holds := func(recs []Record) []provider.QuotaWindow {
+		return windowHolds(qs, now, now.Add(-30*day), func(Record) *catalog.Price { return nil }, provider.Renames{}, nil, dryRuns(qs, hist, now), func(fn func(Record)) {
+			for _, r := range recs {
+				fn(r)
+			}
+		})[0].Windows
+	}
+	ws := holds(calls)
+	for _, x := range []struct {
+		w      int
+		routed int64
+	}{{2, 1000}, {3, 2000}, {4, 1000}} {
+		if h := ws[x.w].Holds; h == nil || h.Routed.Tokens != x.routed {
+			t.Errorf("%s: %+v (why %q), want %d routed", ws[x.w].LineName(), h, ws[x.w].HoldsWhy, x.routed)
+		}
+	}
+	// a Claude call answered after its pool read none is still left out,
+	// in that pool only
+	ws = holds(append(calls, call(10*time.Hour, "claude-sonnet-4-6", 200)))
+	if w := ws[4]; w.Holds != nil || w.HoldsWhy != provider.HoldsCredits {
+		t.Errorf("Claude & GPT · 7 days answered while dry: %+v, why %q, want %q", w.Holds, w.HoldsWhy, provider.HoldsCredits)
+	}
+	if ws[2].Holds == nil || ws[3].Holds == nil {
+		t.Errorf("Gemini's windows left out over a Claude call: %q, %q", ws[2].HoldsWhy, ws[3].HoldsWhy)
+	}
+}
+
 // A successful call after the vendor's reset is in the new allowance,
 // even when the first reading of the refill arrives a few seconds later.
 func TestWindowHoldsResetBeforeRefillReading(t *testing.T) {
@@ -568,5 +627,55 @@ func TestWindowHoldsLeavesAWalletOut(t *testing.T) {
 	got := windowHolds(qs, now, now.Add(-30*24*time.Hour), priceOf, provider.Renames{}, nil, nil, read)
 	if w := got[0].Windows[0]; w.Holds != nil || w.HoldsWhy != "" {
 		t.Fatalf("a wallet reckoned a whole: %+v, why %q", w.Holds, w.HoldsWhy)
+	}
+}
+
+// NorethSea (#5861): a window's whole is also told at the models' base
+// rates, without the API's long-context premium, which a plan's own use
+// doesn't pay, so two cycles whose calls' sizes differ compare. It is told
+// only where a call was over a tier's size; the API figure is as before.
+func TestWindowHoldsBaseCostLeavesOutLongContextPremiums(t *testing.T) {
+	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(3 * 24 * time.Hour)
+	week := func() []provider.SubscriptionQuota {
+		return []provider.SubscriptionQuota{{Provider: "codex", User: "sam@example.com", Windows: []provider.QuotaWindow{
+			{Name: "7 days", Used: 10, ResetsAt: &reset, Span: 7 * 24 * time.Hour}}}}
+	}
+	// gpt-6.1-sol's shape: 2× input and cache, 1.5× output above 272K
+	price := catalog.Price{Input: 5, Output: 30, CacheRead: 0.5, Tiers: []catalog.Tier{{Above: 272000, Input: 10, Output: 45, CacheRead: 1}}}
+	priceOf := func(Record) *catalog.Price { return &price }
+	call := func(in, out, read int) Record {
+		return Record{Time: now.Add(-time.Hour), Provider: "codex", ProviderAccount: "sam@example.com", Model: "gpt-6.1-sol", Input: in, Output: out, CacheRead: read, Status: 200}
+	}
+	reads := func(recs ...Record) func(func(Record)) {
+		return func(fn func(Record)) {
+			for _, r := range recs {
+				fn(r)
+			}
+		}
+	}
+	small, large := call(10000, 2000, 100000), call(50000, 4000, 250000) // the second is 300K in
+	smallBase := (10000*5 + 2000*30 + 100000*0.5) / 1e6
+	largeAPI, largeBase := (50000*10+4000*45+250000*1.0)/1e6, (50000*5+4000*30+250000*0.5)/1e6
+
+	h := windowHolds(week(), now, now.Add(-30*24*time.Hour), priceOf, provider.Renames{}, nil, nil, reads(small, large))[0].Windows[0].Holds
+	if h == nil || !h.Priced {
+		t.Fatalf("not reckoned: %+v", h)
+	}
+	if !near(h.Cost, (smallBase+largeAPI)*10) {
+		t.Errorf("API figure %v, want %v: the premium stays in it", h.Cost, (smallBase+largeAPI)*10)
+	}
+	if !near(h.BaseCost, (smallBase+largeBase)*10) || !near(h.Routed.BaseCost, smallBase+largeBase) {
+		t.Errorf("base figure %v (routed %v), want %v", h.BaseCost, h.Routed.BaseCost, (smallBase+largeBase)*10)
+	}
+	// no call over 272K: one figure, told once
+	h = windowHolds(week(), now, now.Add(-30*24*time.Hour), priceOf, provider.Renames{}, nil, nil, reads(small))[0].Windows[0].Holds
+	if h == nil || !near(h.Cost, smallBase*10) || h.BaseCost != 0 || h.Routed.BaseCost != 0 {
+		t.Errorf("no premium paid, and a base figure told apart: %+v", h)
+	}
+	// a model with no API price: neither figure
+	h = windowHolds(week(), now, now.Add(-30*24*time.Hour), func(Record) *catalog.Price { return nil }, provider.Renames{}, nil, nil, reads(large))[0].Windows[0].Holds
+	if h == nil || h.Priced || h.Cost != 0 || h.BaseCost != 0 {
+		t.Errorf("unpriced, and a figure told: %+v", h)
 	}
 }
