@@ -324,6 +324,11 @@ type SubscriptionQuota struct {
 	// CheckinKey is such an account's entry in its vendor's check-in, the
 	// key Check in now presses it by (CheckInAccount).
 	CheckinKey string `json:"checkinKey,omitempty"`
+	// Off is set on the card of an account its provider's list has turned
+	// off or paused (WithAccountsOff): the tray panel leaves it out, and no
+	// "All N accounts" strip counts it. Never cached, added as the page
+	// asks.
+	Off bool `json:"off,omitempty"`
 	// Kind is the card's kind as another magpie is told it (CachedCards):
 	// subscription, plan or balance; "" here.
 	Kind string `json:"kind,omitempty"`
@@ -392,6 +397,9 @@ type SubscriptionQuota struct {
 	// glmPlan marks a key's quota read from the GLM Coding Plan endpoint,
 	// including custom providers. Only these can share ZCode's allowance.
 	glmPlan bool
+	// notRead marks a plugin usage reply that made no request (agy-cli's
+	// usageCmdOnly when its agy has no `agy usage`).
+	notRead bool
 }
 
 var subscriptionUsageCache struct {

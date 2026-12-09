@@ -112,6 +112,12 @@ type Settings struct {
 	// on its own; Routing savings Off hides the line too, and On clears
 	// it with the others: On shows everything Off hid (OnurBennm on X).
 	NoGroupSavings bool `json:"noGroupSavings,omitempty"`
+	// NoGroupTokens keeps the Tokens row of every routing group's card
+	// away, the plan bars kept: the row's right-click Hide this line, or
+	// Settings › General › Advanced (chen on Discord, 12-09). Set by
+	// /api/settings/group-tokens only; a save of the Settings page never
+	// changes it. Off means shown, as magpie opens.
+	NoGroupTokens bool `json:"noGroupTokens,omitempty"`
 	// Contrast is Increase contrast, as the system's: darker text, edges
 	// that read at 3:1 and plainer selection, for low vision
 	// (usrname1833 on Discord). "" follows the system's
@@ -224,6 +230,15 @@ type Settings struct {
 	// default. A new install, with no file, is settled from the start.
 	// Every save writes it.
 	DockSettled bool `json:"dockSettled,omitempty"`
+	// OpenInTray is Settings › General › Advanced › Show window when
+	// magpie opens, Off: a plain open of magpie (the Finder, the Dock, the
+	// Start menu, a desktop entry, another app's updater relaunching it)
+	// shows the tray or menu bar icon alone, as a start at login does
+	// (Alex on Discord, a third-party updater's relaunch). Opening magpie
+	// again while it runs, or its icon, still shows the window. Off by
+	// default, so the window comes up as it always has. Set by
+	// /api/settings/open-window only; this computer's own (KeepOwn).
+	OpenInTray bool `json:"openInTray,omitempty"`
 	// Proxy for magpie's own requests to vendors: "" follows the
 	// environment and then the system, "direct" uses none, anything else
 	// is the proxy (http://, https:// or socks5://; host:port means http).
@@ -911,6 +926,12 @@ type Settings struct {
 	// as for a model that can't, and the provider is sent no search tool.
 	// Only while magpie can search for it (gateway.magpieSearches).
 	SearchAll bool `json:"searchAll,omitempty"`
+	// SearchFetch gives magpie's guarded web_fetch tool to a search turn
+	// whose model has no fetch tool of its own (Claude subscriptions for
+	// now, #9030) and whose client offered none, reading pages with
+	// PageReader (else magpie's own fetch). Off by default: a fetched
+	// page's text can steer the model into fetching other URLs.
+	SearchFetch bool `json:"searchFetch,omitempty"`
 	// SearchCount is how many pages a client's search is answered with
 	// when it names no count, as Claude Code's WebSearch and Codex's
 	// web_search never do (#5545, mdwsk88): from 1 to SearchCountMost, 0
@@ -2331,7 +2352,7 @@ func (s Settings) Compact() int {
 // is shared on the local network and the addresses let in to it, whether
 // the pages are drawn on the GPU (GPURendering), the
 // address Claude Desktop is pointed at (DesktopGateway), what
-// its MCP router says of itself, what this magpie is called (Name), the Dock, gateway mode, whether WSL is
+// its MCP router says of itself, what this magpie is called (Name), the Dock, whether a plain open shows the window (OpenInTray), gateway mode, whether WSL is
 // looked in, whether agents' sign-ins are read, when allowances are read, the terminal app a session resumes
 // in, the quick panel's shortcut, whether the local masking model is on
 // (it is downloaded on this computer alone), how many Claude Code processes may run (its memory),
@@ -2346,7 +2367,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.UIFont, s.CodeFont, s.FallbackFont = cur.UIFont, cur.CodeFont, cur.FallbackFont
 	s.Window, s.Proxy, s.Port, s.Dock, s.DockWindow, s.Lightweight = cur.Window, cur.Proxy, cur.Port, cur.Dock, cur.DockWindow, cur.Lightweight
 	s.GPURendering = cur.GPURendering
-	s.DockNever, s.DockSettled = cur.DockNever, cur.DockSettled
+	s.DockNever, s.DockSettled, s.OpenInTray = cur.DockNever, cur.DockSettled, cur.OpenInTray
 	s.ProxyCustom, s.Proxies, s.ProxyNames = cur.ProxyCustom, cur.Proxies, cur.ProxyNames
 	s.PluginProxy, s.PluginProxyCustom = cur.PluginProxy, cur.PluginProxyCustom
 	s.UpdateProxy, s.UpdateProxyCustom = cur.UpdateProxy, cur.UpdateProxyCustom
@@ -2539,11 +2560,46 @@ func LoadChecked() (Settings, error) {
 // a caller never writes into its maps or slices (append reallocates, as
 // each slice is held at its length), and one that changes anything takes
 // Load's copy instead. Unreadable, it is Load's defaults as they are.
+var defaultSharedBase = sync.OnceValue(func() struct {
+	s       Settings
+	hasRefs bool
+} {
+	// A new install is settled from the start, both for the Dock (With
+	// window) and for the Provider in model names (the provider before the
+	// name): a default that changes later does not move a user who never
+	// chose. A file written before either field existed is settled as it
+	// was (settleDock, settleNames), not as this.
+	s := Settings{DockSettled: true, NamesSettled: true}.normal()
+	return struct {
+		s       Settings
+		hasRefs bool
+	}{s: s, hasRefs: s.hasNonNilRefs()}
+})
+
+func defaultSettings() Settings {
+	s := defaultSharedBase().s
+	s.TextSize = DefaultTextSize()
+	return s
+}
+
+func defaultSettingsOwned() Settings {
+	d := defaultSharedBase()
+	s := d.s
+	s.TextSize = DefaultTextSize()
+	if d.hasRefs {
+		return s.clone()
+	}
+	return s
+}
+
 func Shared() Settings {
 	fileMu.RLock()
 	defer fileMu.RUnlock()
-	b, err := filememo.Read("settings", Path(), func(b []byte) ([]byte, error) { return b, nil })
+	b, err := filememo.Read("settings", pathNow(), func(b []byte) ([]byte, error) { return b, nil })
 	if err != nil {
+		if os.IsNotExist(err) {
+			return defaultSettings()
+		}
 		return load()
 	}
 	if s, ok := sharedFor(b); ok {
@@ -2572,6 +2628,8 @@ func SharedChecked() (Settings, error) {
 			if s, ok := sharedFor(b); ok {
 				return s, nil
 			}
+		} else if os.IsNotExist(err) {
+			return defaultSettings(), nil
 		}
 	}
 	return loadChecked()
@@ -2653,14 +2711,13 @@ func loadChecked() (Settings, error) {
 	if writing {
 		through = filememo.ReadNow[[]byte]
 	}
-	b, err := through("settings", Path(), func(b []byte) ([]byte, error) { return b, nil })
+	path := pathNow()
+	b, err := through("settings", path, func(b []byte) ([]byte, error) { return b, nil })
 	if err != nil {
 		if os.IsNotExist(err) {
-			// a new install: With window is its default
-			s.DockSettled = true
-			// a new install: the provider before the model name
-			s.NamesSettled = true
-			return s.normal(), nil
+			// a new install: With window is its default, and the provider
+			// before the model name (defaultSharedBase carries both)
+			return defaultSettingsOwned(), nil
 		}
 		return s.settleDock().settleNames().normal(), fmt.Errorf("could not read settings at %s: %w", Path(), err)
 	}
@@ -3801,13 +3858,63 @@ func (s Settings) normal() Settings {
 
 // Clock reads a time of day, "06:00" (seconds, as a time field may send
 // them, are dropped), as its hour and minute.
-func Clock(at string) (hour, min int, ok bool) {
-	for _, layout := range []string{"15:04", "15:04:05"} {
-		if t, err := time.Parse(layout, at); err == nil {
-			return t.Hour(), t.Minute(), true
-		}
+func twoDigits(s string) (int, bool) {
+	a, b := s[0]-'0', s[1]-'0'
+	if a > 9 || b > 9 {
+		return 0, false
 	}
-	return 0, 0, false
+	return int(a)*10 + int(b), true
+}
+
+func Clock(at string) (hour, min int, ok bool) {
+	if len(at) < 4 {
+		return 0, 0, false
+	}
+	var h, i int
+	if at[1] == ':' {
+		d := at[0] - '0'
+		if d > 9 {
+			return 0, 0, false
+		}
+		h, i = int(d), 2
+	} else if at[2] == ':' {
+		var hok bool
+		h, hok = twoDigits(at[0:2])
+		if !hok || h >= 24 {
+			return 0, 0, false
+		}
+		i = 3
+	} else {
+		return 0, 0, false
+	}
+	rest := at[i:]
+	switch len(rest) {
+	case 2:
+		m, mok := twoDigits(rest)
+		if mok && m < 60 {
+			return h, m, true
+		}
+		return 0, 0, false
+	case 5:
+		if rest[2] != ':' {
+			return 0, 0, false
+		}
+		m, mok := twoDigits(rest[0:2])
+		s, sok := twoDigits(rest[3:5])
+		if mok && sok && m < 60 && s < 60 {
+			return h, m, true
+		}
+		return 0, 0, false
+	default:
+		// Match time.Parse("15:04:05", ...) for fractional seconds without
+		// allocating time.ParseError on empty or short strings.
+		if len(rest) > 5 && rest[2] == ':' && (rest[5] == '.' || rest[5] == ',') {
+			if t, err := time.Parse("15:04:05", at); err == nil {
+				return t.Hour(), t.Minute(), true
+			}
+		}
+		return 0, 0, false
+	}
 }
 
 // clocks is ats as 06:00 (one Clock can't read kept as it came, for Save
