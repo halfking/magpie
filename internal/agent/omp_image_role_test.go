@@ -54,7 +54,7 @@ func TestOmpListsImageModelsForItsImageRole(t *testing.T) {
 	if img == nil {
 		t.Fatalf("no art/gpt-image-2 in models.yml:\n%s", readFile(path))
 	}
-	if img.Kind != "image" || img.API != "openai-images" || strings.Join(img.Input, ",") != "text,image" || img.Name != "GPT Image 2 · Art" {
+	if img.Kind != "image" || img.API != "openai-images" || strings.Join(img.Input, ",") != "text,image" || img.Name != "Art · GPT Image 2" {
 		t.Errorf("image model = %+v, want kind image on openai-images, input text,image", *img)
 	}
 	if img.Reasoning || img.Thinking != nil || img.Cost != nil {

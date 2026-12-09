@@ -34,6 +34,13 @@ func dshTempHome(t *testing.T) string {
 	t.Setenv("DSH_HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	// the provider after the model name: dsh's routes are by protocol then,
+	// the way these tests are about. With the provider before it (the
+	// default of a new install) dsh writes a route per provider instead
+	// (dsh_byprovider_test.go), which is what those tests are about.
+	if err := provider.SetSuffixMode(provider.SuffixOn); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 			if err := os.RemoveAll(home); err == nil || time.Now().After(end) {

@@ -1110,6 +1110,21 @@ type Settings struct {
 	// provider.SuffixFirst). Like IDNames it is set over PlainNames and
 	// PlainOwnNames, which it keeps, and the two are never on together.
 	ProviderFirst bool `json:"providerFirst,omitempty"`
+	// ProviderLast has those lists name each model with its provider's
+	// after its name, "DeepSeek V4 · DeepSeek", which is what they did
+	// before ProviderFirst was the default (provider.SuffixOn). It says
+	// the user chose that, so the new default doesn't move them back
+	// (settleNames). It is kept beside ProviderFirst, which it turns off.
+	ProviderLast bool `json:"providerLast,omitempty"`
+	// NamesSettled says this file's Provider in model names is read with
+	// the provider first as the default. A file written before that
+	// (12-07) has none, and the provider after the name was its default,
+	// stored as nothing: a user who chose the provider after the name
+	// can't be told from one who never chose, so such a file with no
+	// choice is read as the provider after the name (settleNames), never
+	// moved to the provider first by the new default. A new install, with
+	// no file, is settled from the start. Every save writes it.
+	NamesSettled bool `json:"namesSettled,omitempty"`
 	// AgentSuffix is an agent's own Provider in model names, by the id
 	// its lists are kept by (lower-cased): "on", "own", "off", "id" or "first", over
 	// PlainNames and PlainOwnNames for that agent alone (KillTry27355 on
@@ -2643,9 +2658,11 @@ func loadChecked() (Settings, error) {
 		if os.IsNotExist(err) {
 			// a new install: With window is its default
 			s.DockSettled = true
+			// a new install: the provider before the model name
+			s.NamesSettled = true
 			return s.normal(), nil
 		}
-		return s.settleDock().normal(), fmt.Errorf("could not read settings at %s: %w", Path(), err)
+		return s.settleDock().settleNames().normal(), fmt.Errorf("could not read settings at %s: %w", Path(), err)
 	}
 	return parse(b)
 }
@@ -2654,7 +2671,7 @@ func loadChecked() (Settings, error) {
 // what `magpie settings list` shows as each one's default, and what
 // `magpie settings reset` puts back.
 func Defaults() Settings {
-	return Settings{DockSettled: true}.normal()
+	return Settings{DockSettled: true, NamesSettled: true}.normal()
 }
 
 // settleDock reads a Dock choice written before With window was the
@@ -2667,6 +2684,25 @@ func (s Settings) settleDock() Settings {
 		s.DockNever = true
 	}
 	s.DockSettled = true
+	return s
+}
+
+// settleNames reads a Provider in model names choice written before the
+// provider first was the default (NamesSettled unset) as that magpie did:
+// the provider after the name. A file with no choice at all is the same: it
+// never chose, and the provider after the name is what it had. A file that
+// did choose keeps its choice, whichever way it went: the provider first
+// (ProviderFirst), the provider after it (ProviderLast), plain, or by id.
+func (s Settings) settleNames() Settings {
+	if s.NamesSettled {
+		return s
+	}
+	if !s.ProviderFirst && !s.ProviderLast && !s.PlainNames && !s.PlainOwnNames && !s.IDNames {
+		// it never chose: the provider after the name is what it had, and
+		// saying so keeps the new default from moving it
+		s.ProviderLast = true
+	}
+	s.NamesSettled = true
 	return s
 }
 
@@ -2703,7 +2739,7 @@ func parse(b []byte) (Settings, error) {
 	parses.Add(1)
 	perr := json.Unmarshal(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &s)
 	if perr == nil {
-		s = s.settleDock()
+		s = s.settleDock().settleNames()
 		// only what parsed whole is kept: a last good generation read in
 		// its place is read again, as is a file that can't be read at all
 		parsed.Lock()
@@ -3204,8 +3240,9 @@ func saveOwn(s Settings, recording, reads bool) error {
 	defer filememo.Forget() // read again, where a request holds it
 	// what is written is settled: a Settings read from an older file was
 	// settled as it was read, and one made without reading has its Dock
-	// choice read as that file's would be
-	s = s.settleDock().normal()
+	// choice read as that file's would be, and its Provider in model names
+	// read as that file's would be
+	s = s.settleDock().settleNames().normal()
 	if !slices.Contains(Themes, s.Theme) {
 		return fmt.Errorf("theme must be one of %v, not %q", Themes, s.Theme)
 	}

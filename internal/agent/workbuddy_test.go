@@ -378,8 +378,9 @@ func TestWorkBuddyNamesAreIDsWithoutProvider(t *testing.T) {
 		t.Fatalf("codebuddy: %s", b)
 	}
 
-	// back on, the catalog ids, and still off in WorkBuddy
-	if err := provider.SetAgentSuffix("workbuddy", provider.SuffixOn); err != nil {
+	// back to the default, the provider before the name, and still off in
+	// WorkBuddy: the provider after it (SuffixOn) is another way now
+	if err := provider.SetAgentSuffix("workbuddy", provider.SuffixFirst); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Sync(); err != nil {

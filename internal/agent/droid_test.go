@@ -139,7 +139,7 @@ func TestDroid(t *testing.T) {
 			t.Errorf("%s: model %v", id, e["model"])
 		}
 	}
-	if n := ms["custom:magpie/deepseek/pro"]["displayName"]; n != "pro · DeepSeek" {
+	if n := ms["custom:magpie/deepseek/pro"]["displayName"]; n != "DeepSeek · pro" {
 		t.Errorf("displayName %v", n)
 	}
 	if d := a.Check(); d != "" {
@@ -403,7 +403,7 @@ func TestDroidKeepsAnEntryEditedByHand(t *testing.T) {
 		if _, ok := k["noImageSupport"]; ok || k["provider"] != "anthropic" || k["baseUrl"] != gateway.URL() || k["displayName"] != "Kimi (mine)" {
 			t.Errorf("kimi: %v", k)
 		}
-		if p := ms["custom:magpie/deepseek/pro"]; p["provider"] != "generic-chat-completion-api" || p["displayName"] != "pro · DeepSeek" {
+		if p := ms["custom:magpie/deepseek/pro"]; p["provider"] != "generic-chat-completion-api" || p["displayName"] != "DeepSeek · pro" {
 			t.Errorf("an entry not edited: %v", p)
 		}
 	}

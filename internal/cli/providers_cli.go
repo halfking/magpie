@@ -487,6 +487,11 @@ func models(args []string) error {
 		agentID = a.ID
 		entries, hidden = provider.CatalogFor(agentID)
 	}
+	// the list in a readable order: each provider's models together, the
+	// providers by their names and each provider's models the newest
+	// release first (the pickers' own order, provider.NewestFirst), so
+	// the output reads the same as the picker does
+	entries = provider.SortedForOutput(entries)
 	if _, only := provider.PickedModels(agentID); len(entries) == 0 && agentID != "" && only {
 		fmt.Println(amber.Render("!"), agentID, "is shown none of them: it is shown only the models picked for it, and none is", muted.Render("· tick some in its list on the Agents page, or magpie visible "+agentID+" --show-new"))
 	} else if len(entries) == 0 && agentID != "" {

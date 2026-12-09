@@ -1149,7 +1149,7 @@ func FromPreset(id string) (Provider, error) {
 		return Provider{}, errorf("no preset %q — magpie presets lists them", id)
 	}
 	p := Provider{
-		ID: pr.ID, Name: pr.Name, Icon: pr.Icon, Preset: pr.ID,
+		ID: pr.ID, Name: pr.Name, Short: pr.Short, Icon: pr.Icon, Preset: pr.ID,
 		Chat: pr.Chat, Responses: pr.Responses, Anthropic: pr.Anthropic, Decide: pr.Decide,
 		Catalog: pr.Catalog, Website: pr.Website, KeysURL: pr.KeysURL,
 	}

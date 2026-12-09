@@ -461,6 +461,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.UsageBound = cur.UsageBound
 	// how agents' lists name models, set on its own for the agents to be told
 	in.PlainNames, in.PlainOwnNames, in.IDNames, in.ProviderFirst = cur.PlainNames, cur.PlainOwnNames, cur.IDNames, cur.ProviderFirst
+	in.ProviderLast = cur.ProviderLast // and the provider after the name, the other way
+	in.NamesSettled = cur.NamesSettled // and that the file says which way it went
 	in.AgentSuffix = cur.AgentSuffix   // and each agent's own (agent-suffix)
 	in.BareModelIDs = cur.BareModelIDs // set on its own (bare-ids)
 	in.BareModelIDsOnly = cur.BareModelIDsOnly

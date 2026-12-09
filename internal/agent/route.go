@@ -166,8 +166,11 @@ func buildVia(agent, prefix string) []Option {
 		if a := e.Provider.Account; a != nil {
 			note = e.Provider.AccountShown(firstUser(*e.Provider)) + " · via magpie"
 		}
+		// the provider's short name when it has one, so the picker groups
+		// its models by it and the note says it short ("Vertex AI")
+		by := e.ProviderName()
 		o := Option{Value: prefix + e.ID, Label: e.Name, Note: note,
-			Icon: e.Provider.Icon, Group: e.Provider.Name, Ref: e.ID, Free: e.Free, Rate: e.Rate, RateWas: e.RateWas, Tag: e.Tag, Context: e.Context, own: own[e.Provider.ID],
+			Icon: e.Provider.Icon, Group: by, Ref: e.ID, Free: e.Free, Rate: e.Rate, RateWas: e.RateWas, Tag: e.Tag, Context: e.Context, own: own[e.Provider.ID],
 			sub: e.Provider.Account != nil && (e.Provider.Account.Agent != "claude" || agent == "claude")}
 		if !e.Free {
 			o.Zero = e.Provider.PricedFree(set, e.Model)

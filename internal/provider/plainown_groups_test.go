@@ -25,7 +25,7 @@ func TestPlainOwnNamesGroups(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	if got, want := labels(), []string{"Fast · routing group", "My Sol · A", "Sol · B", "Sol · routing group"}; !slices.Equal(got, want) {
+	if got, want := labels(), []string{"A · My Sol", "B · Sol", "Routing group · Fast", "Routing group · Sol"}; !slices.Equal(got, want) {
 		t.Fatalf("by default: %q, want %q", got, want)
 	}
 	if err := SetSuffixMode(SuffixOwn); err != nil {

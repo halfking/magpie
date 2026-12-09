@@ -13,7 +13,7 @@ import (
 // CapsPassed (set on one request's copy) are never stored.
 var (
 	keyAndListFields = []string{
-		"ID", "Name", "Was", "Gave", "Icon", "IconFrom", "Preset", "Catalog", "Website", "KeysURL", "IconURL",
+		"ID", "Name", "Short", "Was", "Gave", "Icon", "IconFrom", "Preset", "Catalog", "Website", "KeysURL", "IconURL",
 		"Hidden", "Quiet", "Tucked", "Forgot", "AccountNames",
 		"Key", "AccessKeyID", "SecretAccessKey", "SessionToken", "KeyAccessKeys", "KeyName", "Keys", "KeyProtocol", "KeyWeight", "KeyPlan",
 		"Chat", "Responses", "Anthropic", "Gemini", "GeminiFilled", "Decide", "BaseAPI", "ModelsURL", "MediaURL", "MediaAPI", "Addresses",

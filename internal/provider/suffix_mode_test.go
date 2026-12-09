@@ -32,11 +32,11 @@ func TestSuffixMode(t *testing.T) {
 		return out
 	}
 
-	if SuffixMode() != SuffixOn {
+	if SuffixMode() != SuffixFirst {
 		t.Fatalf("default %q", SuffixMode())
 	}
-	if got := codex(); !slices.Equal(got, []string{"a/sol=My Sol · A", "auto/sol=Sol · routing group", "b/sol=Sol · B"}) {
-		t.Fatalf("on: %q", got)
+	if got := codex(); !slices.Equal(got, []string{"a/sol=A · My Sol", "auto/sol=Routing group · Sol", "b/sol=B · Sol"}) {
+		t.Fatalf("first: %q", got)
 	}
 
 	if err := SetSuffixMode(SuffixOwn); err != nil {

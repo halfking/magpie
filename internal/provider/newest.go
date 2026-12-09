@@ -85,3 +85,30 @@ func PickOrder(agent string, es []Entry) []Entry {
 	}
 	return NewestFirst(es)
 }
+
+// SortedForOutput is es as a list of models is printed: the providers by
+// their names, and each provider's models the newest release first, the
+// pickers' own order (NewestFirst). The routing groups come first, as
+// they are the ones a model is picked as. A list the user put in an
+// order of their own is left as it is: that order is theirs.
+func SortedForOutput(es []Entry) []Entry {
+	out := NewestFirst(es)
+	slices.SortStableFunc(out, func(a, b Entry) int {
+		// the groups first, then the providers by their names
+		if (a.Group != "") != (b.Group != "") {
+			if a.Group != "" {
+				return -1
+			}
+			return 1
+		}
+		if a.Group != "" {
+			return 0
+		}
+		an, bn := a.ProviderName(), b.ProviderName()
+		if an != bn {
+			return strings.Compare(strings.ToLower(an), strings.ToLower(bn))
+		}
+		return 0
+	})
+	return out
+}

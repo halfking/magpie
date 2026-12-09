@@ -390,6 +390,10 @@ magpie models                           # the catalog agents see
 magpie claude deepseek/deepseek-chat    # use it
 ```
 
+`magpie models` lists the routing groups first, then the providers by their
+names, and each provider's models the newest release first, the order the
+pickers offer them in.
+
 A word that starts with `-` and is no flag of magpie's is refused with the
 command's usage, and nothing is written; a flag typed where a name, a key
 or a value goes (`magpie save --force`) is refused too (#8932).

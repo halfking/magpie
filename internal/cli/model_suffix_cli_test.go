@@ -53,7 +53,7 @@ func TestModelSuffixAgentCmd(t *testing.T) {
 			t.Fatal(args, err)
 		}
 	}
-	if provider.SuffixModeFor("pi") != provider.SuffixOff || provider.SuffixMode() != provider.SuffixOn || settings.Load().PlainNames {
+	if provider.SuffixModeFor("pi") != provider.SuffixOff || provider.SuffixMode() != provider.SuffixFirst || settings.Load().PlainNames {
 		t.Fatalf("pi %q, every %q", provider.SuffixModeFor("pi"), provider.SuffixMode())
 	}
 	if err := modelCmd([]string{"suffix", "pi", "every"}); err != nil || provider.AgentSuffix("pi") != "" {

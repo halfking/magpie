@@ -27,11 +27,11 @@ func TestCodexPickerNamesSameNamesApart(t *testing.T) {
 	}, func(string) []Member { return nil }, true)
 	type shown struct{ name, desc string }
 	want := []shown{
-		{"GPT-6.1-Sol · Codex · codex", "GPT-6.1-Sol · Codex via magpie"},
-		{"GPT-6.1-Sol · Codex · codex-b", "GPT-6.1-Sol · Codex via magpie"},
-		{"GLM-5.3 · Relay · relay/glm-5.3", "GLM-5.3 · Relay via magpie"},
-		{"GLM-5.3 · Relay · relay/glm-5.3-old", "GLM-5.3 · Relay via magpie"},
-		{"Kimi K3 · Relay", "Kimi K3 · Relay via magpie"},
+		{"Codex · GPT-6.1-Sol · codex", "Codex · GPT-6.1-Sol via magpie"},
+		{"Codex · GPT-6.1-Sol · codex-b", "Codex · GPT-6.1-Sol via magpie"},
+		{"Relay · GLM-5.3 · relay/glm-5.3", "Relay · GLM-5.3 via magpie"},
+		{"Relay · GLM-5.3 · relay/glm-5.3-old", "Relay · GLM-5.3 via magpie"},
+		{"Relay · Kimi K3", "Relay · Kimi K3 via magpie"},
 	}
 	es := codexcat.Entries(ms, 0)
 	if len(es) != len(want) {

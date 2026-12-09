@@ -44,7 +44,7 @@ func TestImageModelsFollowModelIDsAsNames(t *testing.T) {
 			t.Errorf("%s: omp %q, pi %q, alma %q, want %q", when, o, p, a, want)
 		}
 	}
-	check("on", "GPT Image 2 · Art")
+	check("on", "Art · GPT Image 2")
 	if err := provider.SetSuffixMode(provider.SuffixID); err != nil {
 		t.Fatal(err)
 	}

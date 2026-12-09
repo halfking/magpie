@@ -110,14 +110,14 @@ func TestCodexAppRouteIgnoresARename(t *testing.T) {
 	if !known {
 		t.Fatal("route not known")
 	}
-	if !strings.Contains(readFile(codexCat), "GLM-4.6 · Relay") {
+	if !strings.Contains(readFile(codexCat), "Relay · GLM-4.6") {
 		t.Fatalf("catalog:\n%s", readFile(codexCat))
 	}
 	if err := provider.Save(provider.Provider{ID: "relay", Name: "Renamed", Key: "k", Chat: "http://127.0.0.1:1/v1", Models: []string{"glm-4.6"}}); err != nil {
 		t.Fatal(err)
 	}
 	SyncCatalog()
-	if !strings.Contains(readFile(codexCat), "GLM-4.6 · Renamed") {
+	if !strings.Contains(readFile(codexCat), "Renamed · GLM-4.6") {
 		t.Fatalf("catalog not rewritten:\n%s", readFile(codexCat))
 	}
 	if r, _, _ := codexAppRoute(); r != before {

@@ -168,7 +168,7 @@ func TestRaycastProviders(t *testing.T) {
 
 	// the user adds to magpie's entry: a sync keeps it
 	withTheirs := strings.Replace(readFile(path), "    name: magpie\n", "    name: magpie\n    include_user_email: true # mine\n", 1)
-	withTheirs = strings.Replace(withTheirs, "        name: GLM-4.6 · Relay\n", "        name: GLM-4.6 · Relay\n        description: the one I use\n", 1)
+	withTheirs = strings.Replace(withTheirs, "        name: Relay · GLM-4.6\n", "        name: Relay · GLM-4.6\n        description: the one I use\n", 1)
 	if withTheirs == readFile(path) || !strings.Contains(withTheirs, "the one I use") {
 		t.Fatalf("fixture edit didn't apply:\n%s", readFile(path))
 	}

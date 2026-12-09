@@ -332,9 +332,13 @@ func TestAntigravityModelLineNamesModelsWithoutEfforts(t *testing.T) {
 		if err := json.Unmarshal(b, &got); err != nil {
 			t.Fatal(err)
 		}
-		// by the names the app shows them by, the provider after them or not
+		// the model's own name, without the provider's before it ("casa ·
+		// Gemini 4 M06", the default since 12-07) or after it
 		for i, n := range got.Unleveled {
-			got.Unleveled[i], _, _ = strings.Cut(n, " · ")
+			if _, after, ok := strings.Cut(n, " · "); ok {
+				n = after
+			}
+			got.Unleveled[i] = n
 		}
 		if named && (!slices.Equal(got.Unleveled, want) || got.Entries != gateway.AntigravityMenuMax) {
 			t.Errorf("%s: %s, want unleveled %v and entries %d", id, b, want, gateway.AntigravityMenuMax)

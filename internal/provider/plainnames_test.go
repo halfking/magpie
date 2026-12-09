@@ -39,7 +39,7 @@ func TestPlainNames(t *testing.T) {
 		return out
 	}
 
-	full := []string{"a/sol=My Sol · A", "auto/sol=Sol · routing group", "b/sol=Sol · B"}
+	full := []string{"a/sol=A · My Sol", "auto/sol=Routing group · Sol", "b/sol=B · Sol"}
 	if got := codex(); !slices.Equal(got, full) {
 		t.Fatalf("by default: %q", got)
 	}

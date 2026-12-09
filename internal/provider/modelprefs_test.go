@@ -104,7 +104,7 @@ func TestModelName(t *testing.T) {
 	for _, m := range CodexListed() {
 		listed = append(listed, m.ID+"="+m.Name)
 	}
-	if !slices.Contains(listed, "a/sol=My Sol · A") || !slices.Contains(listed, "b/sol=Sol · B") {
+	if !slices.Contains(listed, "a/sol=A · My Sol") || !slices.Contains(listed, "b/sol=B · Sol") {
 		t.Fatal(listed)
 	}
 

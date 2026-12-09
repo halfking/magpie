@@ -52,6 +52,11 @@ var Protocols = []Protocol{Chat, Responses, Anthropic}
 type Provider struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Short is the name the agents' model lists put before a model's name
+	// when Name is long ("Vertex AI" for "Google Vertex AI"), so the prefix
+	// doesn't push the model's own name out of the view. It is empty when
+	// Name is short enough, and then Name is used.
+	Short string `json:"short,omitempty"`
 	// Was are ids the provider had before it was renamed (see Rename):
 	// a model still picked by one of them reaches it.
 	Was []string `json:"was,omitempty"`
@@ -2322,6 +2327,7 @@ func hasHost(u string) bool {
 func normalize(p Provider) Provider {
 	p.ID = strings.ToLower(strings.TrimSpace(p.ID))
 	p.Name = strings.TrimSpace(p.Name)
+	p.Short = strings.TrimSpace(p.Short)
 	if p.Patience < 0 {
 		p.Patience = PatienceOff
 	}
@@ -2519,6 +2525,12 @@ func normalize(p Provider) Provider {
 	if pr := Preset(p.Preset); pr != nil {
 		if p.Icon == "" {
 			p.Icon = pr.Icon
+		}
+		// the short name the agents' lists put before a model's name, when
+		// the provider has one and the file says none: a provider saved
+		// before it was there takes the preset's (12-08)
+		if p.Short == "" {
+			p.Short = pr.Short
 		}
 		if p.Catalog == "" {
 			p.Catalog = pr.Catalog

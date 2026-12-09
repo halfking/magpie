@@ -52,7 +52,7 @@ func TestModelNameAndLevelsReachAgentFiles(t *testing.T) {
 	// a custom name still carries its provider, the same as GLM-4.6's own
 	// name would, so a picker full of renamed models can still be told
 	// apart by vendor
-	if len(ms) != 1 || ms[0]["id"] != "relay/glm-4.6" || ms[0]["name"] != "GLM · Relay" {
+	if len(ms) != 1 || ms[0]["id"] != "relay/glm-4.6" || ms[0]["name"] != "Relay · GLM" {
 		t.Fatalf("pi models.json: %v", ms)
 	}
 	var cx struct {
@@ -67,7 +67,7 @@ func TestModelNameAndLevelsReachAgentFiles(t *testing.T) {
 	if err := json.Unmarshal([]byte(readFile(codexCat)), &cx); err != nil {
 		t.Fatal(err)
 	}
-	if len(cx.Models) != 1 || cx.Models[0].Slug != "relay/glm-4.6" || cx.Models[0].Name != "GLM · Relay" {
+	if len(cx.Models) != 1 || cx.Models[0].Slug != "relay/glm-4.6" || cx.Models[0].Name != "Relay · GLM" {
 		t.Fatalf("codex catalog: %+v", cx.Models)
 	}
 	var levels []string
@@ -83,7 +83,7 @@ func TestModelNameAndLevelsReachAgentFiles(t *testing.T) {
 	if err := provider.SetModelName("relay/glm-4.6", "GLM via Relay"); err != nil {
 		t.Fatal(err)
 	}
-	if got := readFile(codexCat); !strings.Contains(got, `"GLM via Relay"`) || strings.Contains(got, `"GLM via Relay · Relay"`) {
+	if got := readFile(codexCat); !strings.Contains(got, `"GLM via Relay"`) || strings.Contains(got, `"Relay · GLM via Relay"`) {
 		t.Fatalf("codex catalog, provider repeated:\n%s", got)
 	}
 
@@ -93,10 +93,10 @@ func TestModelNameAndLevelsReachAgentFiles(t *testing.T) {
 	if err := provider.SetModelEfforts("relay/glm-4.6", nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := readFile(codexCat); !strings.Contains(got, `"GLM-4.6 · Relay"`) || !strings.Contains(got, `"medium"`) {
+	if got := readFile(codexCat); !strings.Contains(got, `"Relay · GLM-4.6"`) || !strings.Contains(got, `"medium"`) {
 		t.Fatalf("codex catalog after reset:\n%s", got)
 	}
-	if got := readFile(piModels); !strings.Contains(got, `"GLM-4.6 · Relay"`) {
+	if got := readFile(piModels); !strings.Contains(got, `"Relay · GLM-4.6"`) {
 		t.Fatalf("pi models.json after reset:\n%s", got)
 	}
 }

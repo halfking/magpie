@@ -91,7 +91,7 @@ func TestPiExtensionListsDecisionAndImageModels(t *testing.T) {
 	if !ok {
 		t.Fatalf("images = %+v, want art/gpt-image-2", d.Images)
 	}
-	if strings.Join(img.Input, ",") != "text,image" || img.Name != "GPT Image 2 · Art" {
+	if strings.Join(img.Input, ",") != "text,image" || img.Name != "Art · GPT Image 2" {
 		t.Errorf("image model = %+v", img)
 	}
 	if !strings.Contains(readFile(path), `pi.registerProvider("magpie-systemone"`) || !strings.Contains(readFile(path), `"typesafe-system-one"`) {

@@ -956,7 +956,9 @@ func (e Entry) Label() string {
 // firstLabel is Label with the provider's before the name (SuffixFirst):
 // "DeepSeek · DeepSeek V4", "Routing group · Sol". An agent's picker that
 // sorts by name puts each provider's together, and one that cuts a long
-// name at its end keeps the provider (Sinian__ on X).
+// name at its end keeps the provider (Sinian__ on X). The provider's short
+// name goes before it when it has one ("Vertex AI · Claude Sonnet 5"), so
+// the prefix doesn't push the model's own name out of the view.
 func (e Entry) firstLabel() string {
 	name, by, said := e.labelParts()
 	if said {
@@ -964,8 +966,33 @@ func (e Entry) firstLabel() string {
 	}
 	if e.Group != "" {
 		by = "Routing group"
+	} else if short := e.providerShort(); short != "" {
+		by = short
 	}
 	return by + " · " + name
+}
+
+// providerShort is the provider's short name, when it has one and the
+// entry is a model's own (a group is named "Routing group").
+func (e Entry) providerShort() string {
+	if e.Group != "" || e.Provider == nil {
+		return ""
+	}
+	return e.Provider.Short
+}
+
+// ProviderName is the name the agents' lists call the entry's provider
+// by: its short name when it has one ("Vertex AI" for "Google Vertex AI"),
+// so a long vendor's name doesn't push the model's own name out of the
+// view. A group has none.
+func (e Entry) ProviderName() string {
+	if e.Group != "" || e.Provider == nil {
+		return ""
+	}
+	if short := e.providerShort(); short != "" {
+		return short
+	}
+	return e.Provider.Name
 }
 
 // labelParts are what Label is made of: the name, its provider's (or
@@ -1273,6 +1300,14 @@ func suffixModeOf(s settings.Settings, agent string) string {
 		return SuffixOff
 	case s.PlainOwnNames:
 		return SuffixOwn
+	case s.ProviderLast:
+		return SuffixOn
+	}
+	// none of the five is on: a file that says nothing about it, which is
+	// a new install's (the provider before the name) or an older one's
+	// before it was settled (the provider after it).
+	if s.NamesSettled {
+		return SuffixFirst
 	}
 	return SuffixOn
 }
@@ -1319,10 +1354,10 @@ func SetAgentSuffix(agent, mode string) error {
 // each turns the other off.
 func SetSuffixMode(mode string) error {
 	s := settings.Load()
-	plain, own, ids, first := s.PlainNames, s.PlainOwnNames, false, false
+	plain, own, ids, first, last := s.PlainNames, s.PlainOwnNames, false, false, false
 	switch mode {
 	case SuffixOn:
-		plain, own = false, false
+		plain, own, last = false, false, true
 	case SuffixOwn:
 		plain, own = false, true
 	case SuffixOff:
@@ -1334,10 +1369,13 @@ func SetSuffixMode(mode string) error {
 	default:
 		return fmt.Errorf("provider in model names: on, own, off, id or first, not %q", mode)
 	}
-	if s.PlainNames == plain && s.PlainOwnNames == own && s.IDNames == ids && s.ProviderFirst == first {
+	if s.PlainNames == plain && s.PlainOwnNames == own && s.IDNames == ids && s.ProviderFirst == first && s.ProviderLast == last && s.NamesSettled {
 		return nil
 	}
-	s.PlainNames, s.PlainOwnNames, s.IDNames, s.ProviderFirst = plain, own, ids, first
+	s.PlainNames, s.PlainOwnNames, s.IDNames, s.ProviderFirst, s.ProviderLast = plain, own, ids, first, last
+	// the file says which way it went from now on, so the default that
+	// changes with it doesn't move the user back
+	s.NamesSettled = true
 	if err := settings.Save(s); err != nil {
 		return err
 	}

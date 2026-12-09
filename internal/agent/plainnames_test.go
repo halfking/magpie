@@ -33,7 +33,7 @@ func TestPlainNamesReachAgents(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	if got := names(); !slices.Equal(got, []string{"a/flash=flash · A", "a/sol=sol · A", "group/mix=Mix · routing group"}) {
+	if got := names(); !slices.Equal(got, []string{"a/flash=A · flash", "a/sol=A · sol", "group/mix=Routing group · Mix"}) {
 		t.Fatalf("by default: %q", got)
 	}
 	if err := provider.SetPlainNames(true); err != nil {
