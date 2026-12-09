@@ -1,0 +1,88 @@
+# This fork's own changes
+
+magpie is upstreamed at [yetone/magpie](https://github.com/yetone/magpie).
+This fork ([halfking/magpie](https://github.com/halfking/magpie), mirrored at
+`kaixuan/official-deploy/magicpie`) carries upstream's main and adds the
+changes below. Everything else is upstream's: `git log upstream/main..main`
+names this fork's commits, `git diff upstream/main..main` its changes, and
+`docs/` is upstream's documentation, kept in step with upstream's code.
+
+## What a user sees
+
+### The provider comes before the model in a name
+
+The agents' model lists, and `magpie models` with them, name each model
+with its provider before it ("DeepSeek · DeepSeek V4") instead of after it
+("DeepSeek V4 · DeepSeek"). The provider's name is what tells two
+providers' same-named models apart, and a picker that cuts a long name at
+its end used to keep the model's own name instead, leaving the model
+nameless; the provider first also keeps each provider's models together
+when a picker sorts by name.
+
+A user who chose the other way keeps it (`settings.ProviderLast`), and a
+settings file written before the choice existed is read as it was
+(`settings.settleNames`, `settings.NamesSettled`). Upstream has the option
+too (`provider.SuffixFirst`), so what differs is which way it goes by
+default.
+
+### The proxied drift says respect_system_proxy
+
+When Codex talks to magpie through a proxy that cannot reach this
+machine's loopback, the drift says `respect_system_proxy = true` under
+`[features]` in Codex's config.toml, so Codex matches the system's bypass
+list itself — macOS' list is otherwise unread by it, and the proxy
+answers every turn with a 502. Upstream's proxied drift has no such line.
+
+## Tooling
+
+- [`scripts/gateway-register/`](../scripts/gateway-register/) — register this
+  magpie as an LLM Gateway provider: the register, the model bindings, the
+  quota sync and the usage read, in one portable script. Its
+  [`TEST-REPORT.md`](../scripts/gateway-register/TEST-REPORT.md) holds what
+  each round found.
+- [`tests/maestro/`](../tests/maestro/) — the Maestro flows that drive both
+  ends of it (the gateway and this magpie), and how to run them locally.
+
+## What upstream took back
+
+### The fourth Codex sign-in mode (2026-12-09)
+
+60b3ac53d added a fourth Codex sign-in mode, "magpie API, account kept",
+and the bare model names Codex keeps of its own. Upstream has since done
+the same thing its own way (`codexcat.WithBareSlugs`,
+`gateway.codexOwnOffMagpie`), so the files that commit touched are
+upstream's own now and the mode it described is upstream's "magpie API"
+mode. The commit stays in this fork's history; its subject line no longer
+describes the tree.
+
+## What this fork removed
+
+### The balance module (2026-12-09)
+
+`internal/provider/balance/` and `internal/provider/balance_adapter.go`
+were a plugin-shaped rewrite of the balance read, added in e8484a044 as
+the first of four planned phases. It was removed on 2026-12-09, before the
+upstream sync it had never been reviewed against, because:
+
+- **nothing called it.** The adapter's six exported functions had no
+  caller in the tree, and the balances magpie shows come from upstream's
+  `internal/provider/balance.go` all the same.
+- **it duplicated what upstream already had.** The same endpoint
+  (`https://api.deepseek.com/user/balance`) with a second parser for it,
+  which had already drifted from upstream's: the currencies were not
+  ordered as upstream orders them (upstream's order changes between reads,
+  and the one an alert follows must not swap), and EUR and GBP carried a
+  sign upstream does not give them.
+- **it was broken where it would have been used.** A provider with its own
+  Balance URL reached a nil interface and panicked (the generic provider
+  was never registered), the batch read dropped each provider's own error,
+  and the only test that made a real request was skipped whole.
+
+The commit that added it is kept, so the module can be brought back:
+
+```sh
+git checkout e8484a044 -- internal/provider/balance internal/provider/balance_adapter.go
+```
+
+Bring it back only with a caller, and against upstream's own balance read
+rather than beside it.
