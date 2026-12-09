@@ -4607,6 +4607,10 @@ magpie mtls                     # other computers need a client certificate magp
 magpie daemon install           # run magpie serve as a service (systemd, launchd); --web, --lan, --addr serve the page too; --tls-cert/--tls-key, --no-tls
 magpie uninstall [--yes]        # disconnect every agent, put back what each had, then remove magpie's service and files
                                 # --keep-data: all but magpie's settings, providers and usage
+magpie data                     # where magpie keeps its files and its cache
+magpie data move <folder>       # move them into <folder>/magpie (another disk), leaving a link where they were
+magpie data move --home         # move them back
+magpie data cancel              # forget a move asked for while magpie was running
 magpie claude-code [install [--yes]|remove]
                                 # the Claude Code a Claude subscription runs; install fetches Anthropic's own build,
                                 # checked against its manifest, for a server or container without one
