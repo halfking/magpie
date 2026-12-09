@@ -28,7 +28,6 @@ import json
 import os
 import platform
 import socket
-import ssl
 import sys
 import time
 import urllib.error
@@ -122,6 +121,18 @@ def lan_ip(host, port):
 
 
 # ── HTTP ──────────────────────────────────────────────────────────
+def _bypass_proxy(host):
+    """这个目标要不要绕开 shell 里的系统代理。
+
+    回环（127.0.0.1、localhost）绕开：代理回不到本机回环，请求会 502/超时。
+    同网段的 LAN 目标也绕开：代理同样回不到那台机器，请求会带着
+    Authorization 头（caller key）发给代理——密钥就此出网（2026-12-09 审计实测）。
+    公网地址与域名不绕开：代理可能就是它到公网的唯一通路。
+    """
+    host = str(host or "")
+    return host in ("localhost", "::1") or host.startswith("127.") or _is_lan_ip(host)
+
+
 def http_json(method, url, body=None, headers=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
     hdrs = {"Content-Type": "application/json"}
@@ -130,10 +141,10 @@ def http_json(method, url, body=None, headers=None, timeout=30):
     req = urllib.request.Request(url, method=method, data=data, headers=hdrs)
     # clash verge 这类系统代理：shell 里有 http_proxy 时 urllib 会把 127.0.0.1 的
     # 请求也交给代理，而代理回不到本机回环 → 502/超时（本机 magpie :3426 打不通
-    # 的典型原因）。回环目标一律直连。
+    # 的典型原因）。回环与同网段的 LAN 目标一律直连（_bypass_proxy）。
     host = (urllib.parse.urlparse(url).hostname or "")
     opener = None
-    if host in ("localhost", "::1") or host.startswith("127."):
+    if _bypass_proxy(host):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         r = (opener.open(req, timeout=timeout) if opener
@@ -328,7 +339,8 @@ def cmd_register(args):
 
     # 1) 幂等注册 provider
     code = args.code or ident["code"]
-    base_url = "http://%s:%s/v1" % (ident["ip"], urlparse_port(args.magpie))
+    base_url = "%s://%s:%s/v1" % (urllib.parse.urlparse(args.magpie).scheme or "http",
+                                 ident["ip"], urlparse_port(args.magpie))
     notes = json.dumps({
         "source": "magpie", "hostname": ident["fqdn"], "host": ident["hostname"],
         "ip": ident["ip"], "platform": ident["platform"], "magpie_port": urlparse_port(args.magpie),
@@ -340,10 +352,10 @@ def cmd_register(args):
                "catalog_code": "__custom__", "notes": notes}
     existing = gw.find_by_code(code)
     base_drifted = False
-    if existing:
-        pid = existing["id"]
-        log("provider exists: id=%s code=%s (幂等: 重复注册收敛为 PATCH)" % (pid, code))
-        evidence("REGISTER_MODE", "idempotent-patch")
+
+    def converge(existing):
+        """把已存在的 provider 收敛到本次注册该有的样子（PATCH）。"""
+        nonlocal base_drifted
         # display_name 里嵌了注册时的 IP，漂移后一起收敛
         patch = {"notes": notes}
         if (existing.get("display_name") or "") != payload["display_name"]:
@@ -352,20 +364,50 @@ def cmd_register(args):
         if cur_url != base_url:
             patch["base_url"] = base_url
             base_drifted = True
-            st, body = gw.api("PATCH", "/api/providers/%s" % pid, patch)
-            log("base_url drift %s → %s : PATCH %s" % (cur_url, base_url, st))
+            log("base_url drift %s → %s : PATCH" % (cur_url, base_url))
         else:
             log("base_url 已一致 (%s)，刷新 notes/display_name" % base_url)
-            st, body = gw.api("PATCH", "/api/providers/%s" % pid, patch)
+        st, body = gw.api("PATCH", "/api/providers/%s" % existing["id"], patch)
+        log("PATCH provider %s: HTTP %s" % (existing["id"], st))
+        return st
+
+    if existing:
+        pid = existing["id"]
+        log("provider exists: id=%s code=%s (幂等: 重复注册收敛为 PATCH)" % (pid, code))
+        evidence("REGISTER_MODE", "idempotent-patch")
+        st = converge(existing)
+        if st not in (200, 201):
+            # PATCH 失败不能记 ok：base_url 没收敛，证据却写 ok，据此判断必然误判
+            # （第六轮修过凭据路径的同类缺陷，PATCH 这条路当时漏了）。
+            evidence("REGISTER_RESULT", "fail-patch-http%s" % st)
+            return 1
         evidence("PROVIDER_ID", pid)
     else:
         st, body = gw.api("POST", "/api/providers", payload)
         log("create provider: HTTP %s %s" % (st, json.dumps(body, ensure_ascii=False)[:160]))
-        if st not in (200, 201):
+        if st == 409:
+            # 已存在（code 撞了）：按 code 找到它，收敛为 PATCH（脚本头承诺的路径）
+            existing = gw.find_by_code(code)
+            if not existing:
+                evidence("REGISTER_RESULT", "fail-http409")
+                return 1
+            pid = existing["id"]
+            log("provider exists (409): id=%s code=%s (幂等: 重复注册收敛为 PATCH)" % (pid, code))
+            evidence("REGISTER_MODE", "idempotent-patch")
+            st = converge(existing)
+            if st not in (200, 201):
+                evidence("REGISTER_RESULT", "fail-patch-http%s" % st)
+                return 1
+        elif st not in (200, 201):
             evidence("REGISTER_RESULT", "fail-http%s" % st)
             return 1
-        pid = body.get("id") or body.get("provider", {}).get("id")
-        evidence("REGISTER_MODE", "create")
+        else:
+            pid = body.get("id") or (body.get("provider") or {}).get("id")
+            if not pid:
+                # 响应里没有 provider id：什么都没注册，不能记 ok
+                evidence("REGISTER_RESULT", "fail-no-provider-id")
+                return 1
+            evidence("REGISTER_MODE", "create")
         evidence("PROVIDER_ID", pid)
 
     #2) credentials 按桶拆分：serve（常规 GLM） plus trial（Start Plan桶，并发 3）
@@ -397,7 +439,7 @@ def cmd_register(args):
                     "plan_type": "free", "concurrency_limit": conc, "fp_slot_limit": conc})
             log("create credential %s: HTTP %s %s" % (label, st, json.dumps(body, ensure_ascii=False)[:120]))
             if st not in (200,201):
-                    evidence("REGISTER_RESULT", "fail-cred-http%s" % st)
+                    evidence("CREDENTIAL_FAIL_HTTP", st)
                     return None
             cid = body.get("id") or (body.get("credential") or {}).get("id")
             evidence("CREDENTIAL_MODE_" + label.upper().replace("-", "_"), "create")
@@ -406,9 +448,12 @@ def cmd_register(args):
     cid = ensure_cred(args.cred_label, args.serve_concurrency)
     trial_cid = ensure_cred("magpie-trial", TRIAL_CONCURRENCY) if trial_models else None
     if cid is None and trial_cid is None:
+        # 一条凭据都没成：结论行不能没有（否则读证据的人只看到退出码 1，
+        # 不知道是哪一步没成——第六轮同一类缺陷的另一处）
+        evidence("REGISTER_RESULT", "fail-cred")
         return 1
     # 有凭据创建失败时继续把能绑的绑完（work 尽量做），但结论记 partial、退出非 0，
-    # 不再让末尾的 REGISTER_RESULT=ok 把 fail-cred 证据行盖掉
+    # 不再让末尾的 REGISTER_RESULT=ok 把 CREDENTIAL_FAIL_HTTP 证据行盖掉
     cred_failed = cid is None or (trial_models and trial_cid is None)
     if cid is not None:
         evidence("CREDENTIAL_ID", cid)
@@ -472,7 +517,7 @@ def cmd_register(args):
     evidence("BINDINGS_AFTER", ",".join(sorted(x for x in all_live if x)))
 
     if cred_failed:
-        log("部分凭据创建失败（见上方 fail-cred 证据行）——REGISTER_RESULT 记 partial")
+        log("部分凭据创建失败（见上方 CREDENTIAL_FAIL_HTTP 证据行）——REGISTER_RESULT 记 partial")
         evidence("REGISTER_RESULT", "partial")
         return 1
     evidence("REGISTER_RESULT", "ok")
@@ -554,6 +599,7 @@ def cmd_usage(args):
     p = gw.find_by_code(code)
     if not p:
         log("provider 未注册")
+        evidence("USAGE_READ", "no-provider")
         return 1
     pid = p["id"]
     st, s = gw.api("GET", "/api/usage/providers/%s" % pid)
@@ -567,6 +613,11 @@ def cmd_usage(args):
 def cmd_models(args):
     mst, models = magpie_models(args.magpie, args.magpie_caller_key)
     log("magpie HTTP %s, %d models" % (mst, len(models)))
+    evidence("MAGPIE_MODELS_HTTP", mst)
+    evidence("MAGPIE_MODELS_COUNT", len(models))
+    if mst != 200:
+        # magpie 侧没读到模型：结论不能记成功
+        return 1
     gw = Gateway(args.gateway, args.secret, args.gateway_admin_user, args.gateway_admin_password)
     ident = detect_identity(args.gateway)
     p = gw.find_by_code(args.code or ident["code"])
@@ -588,8 +639,9 @@ def cmd_all(args):
     log("\n── 等待探针收敛 (probe) ──")
     time.sleep(args.probe_wait)
     rc = cmd_e2e(args)
-    cmd_quota(args)  # quotas.json 缺失时走 /v1/magpie/quotas 兜底，不再依赖 config dir
-    cmd_usage(args)
+    # 余量与用量的失败不能被 e2e 的成功盖掉：每一步的结论都计入退出码
+    rc = cmd_quota(args) or rc
+    rc = cmd_usage(args) or rc
     return rc
 
 
@@ -598,12 +650,17 @@ def main():
     ap.add_argument("cmd", choices=["identify", "models", "register", "e2e", "quota", "usage", "all"])
     ap.add_argument("--gateway", default="https://llm.itestu.cn")
     ap.add_argument("--magpie", default="http://127.0.0.1:3426")
-    ap.add_argument("--secret", default=os.environ.get("LLM_GATEWAY_SECRET"))
+    ap.add_argument("--secret", default=os.environ.get("LLM_GATEWAY_SECRET"),
+                    help="网关 admin JWT 签名密钥（优先用环境变量 LLM_GATEWAY_SECRET：命令行传会出现在 ps 输出里）")
     ap.add_argument("--gateway-admin-user", default=os.environ.get("LLM_GATEWAY_ADMIN_USER"),
                     help="管理端登录账号（与 --gateway-admin-password 二选一路径：登录换 token，不必持有签名密钥）")
-    ap.add_argument("--gateway-admin-password", default=os.environ.get("LLM_GATEWAY_ADMIN_PASSWORD"))
-    ap.add_argument("--test-key", default=os.environ.get("LLM_GATEWAY_TEST_KEY"))
-    ap.add_argument("--magpie-caller-key", default=os.environ.get("MAGPIE_CALLER_KEY"))
+    ap.add_argument("--gateway-admin-password", default=os.environ.get("LLM_GATEWAY_ADMIN_PASSWORD"),
+                    help="管理端口令（优先用环境变量 LLM_GATEWAY_ADMIN_PASSWORD：命令行传会出现在 ps 输出里）")
+    ap.add_argument("--test-key", default=os.environ.get("LLM_GATEWAY_TEST_KEY"),
+                    help="第三方视角用的网关 key（优先用环境变量 LLM_GATEWAY_TEST_KEY）")
+    ap.add_argument("--magpie-caller-key", default=os.environ.get("MAGPIE_CALLER_KEY"),
+                    help="magpie 侧的 caller key（优先用环境变量 MAGPIE_CALLER_KEY）")
+    ap.add_argument("--evidence-out", help="把证据行写到这个文件（默认只打印到 stdout）")
     ap.add_argument("--magpie-config-dir", default=os.environ.get("MAGPIE_CONFIG_DIR"))
     ap.add_argument("--code", help="覆盖 provider code（默认 magpie-<主机名>）")
     ap.add_argument("--models", help="逗号分隔要绑定的 magpie 模型 id（默认自动检索 zcode/*）")
@@ -615,7 +672,13 @@ def main():
     ap.add_argument("--serve-concurrency", type=int, default=3,
                        help="serve credential concurrency (trial 固定 3)")
     ap.add_argument("--probe-wait", type=int, default=20)
+    ap.add_argument("--allow-insecure-gateway", action="store_true",
+                    help="允许用 http 访问网关：admin JWT 与 Bearer 会随请求明文外发，默认拒绝")
     args = ap.parse_args()
+
+    if not args.allow_insecure_gateway and not args.gateway.lower().startswith("https://"):
+        raise SystemExit("网关地址必须用 https（admin JWT 与 Bearer 随请求明文外发）；"
+                         "确实要用 http 时显式加 --allow-insecure-gateway")
 
     SECRETS.extend(v for v in (args.secret, args.test_key, args.magpie_caller_key,
                                args.gateway_admin_password) if v)
@@ -633,7 +696,13 @@ def main():
         raise SystemExit("缺少 --test-key / LLM_GATEWAY_TEST_KEY")
     fn = {"models": cmd_models, "register": cmd_register, "e2e": cmd_e2e,
           "quota": cmd_quota, "usage": cmd_usage, "all": cmd_all}[args.cmd]
-    return fn(args)
+    rc = fn(args)
+    if args.evidence_out:
+        # 证据行落盘（0600）：里面有主机名与地址，不该被同机别的用户读到
+        fd = os.open(args.evidence_out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(RECORD) + "\n")
+    return rc
 
 
 if __name__ == "__main__":

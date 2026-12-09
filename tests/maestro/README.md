@@ -46,6 +46,10 @@
    （admin/auth_captcha.go 的 CaptchaFailureThreshold），触发后登录 flow 必然失败，
    要先清失败计数再跑。
 
+4. **JDK 17 或更高**（Maestro 是 Java 应用）：run-local.sh 自己挑一个 JDK 并核对
+   主版本号（低于 17 直接退出并说清怎么设），用 `MAESTRO_JAVA_HOME` 指定。macOS
+   的 `/usr/libexec/java_home -v 17` 语义是「17 及以上」，本机实测会给出 24。
+
 ## 跑
 
 ```bash
@@ -60,7 +64,13 @@ profile，退出时收掉），逐 flow `maestro test --driver-host-port 9222 -e
 ## 已知事实（踩过的坑）
 
 - Maestro CLI 2.11.0 **没有** `--env-file`，flow 的 `${VAR}` 也**不读** shell 环境
-  变量——只能 `-e K=V` 逐个传（口令经进程 argv，本机 ps 可见，不落盘不进 git）。
+  变量——只能 `-e K=V` 逐个传（口令经进程 argv，本机 ps 可见）。Maestro 会把
+  展开后的 `-e` 写进产物的 `commands.json`：**明文口令会落在本机
+  `reports/<时间戳>/` 里**，所以该目录是 0700、且已在 .gitignore（不进仓库）。
+  不要把 `reports/` 整个拷给第三方。
+- Maestro CLI **没有 `--timeout`**，`tapOn`/`inputText`/`launchApp` 在 CDP 卡死时
+  会一直等。run-local.sh 给每个 flow 加了看门狗（`MAESTRO_FLOW_TIMEOUT`，默认
+  600 秒）：超时记 FAIL 并继续下一个 flow，不让整套卡住没有结论。
 - `.env.local` 被 run-local.sh **bash source** 读入：写 shell 语法 `KEY="value"`，
   别照 env.yaml 的 `KEY: "value"` YAML 形状抄（source 会报 command not found）。
 - magpie web 的导航是 `data-view` 属性的单页切换，没有 URL 路由：flow 里用

@@ -87,3 +87,21 @@ func TestNewInstallNamesTheProviderFirst(t *testing.T) {
 		t.Fatalf("the defaults: settled %v first %v last %v", d.NamesSettled, d.ProviderFirst, d.ProviderLast)
 	}
 }
+
+// The shared settings are built by themselves, not through LoadChecked: a
+// new install has no settings.json there either, and it is settled the
+// same way, so the default that changes later doesn't move it either.
+func TestNewInstallSharedNamesTheProviderFirst(t *testing.T) {
+	namesHome(t)
+	s := Shared()
+	if !s.NamesSettled || s.ProviderFirst || s.ProviderLast {
+		t.Fatalf("a new install's shared settings: settled %v first %v last %v", s.NamesSettled, s.ProviderFirst, s.ProviderLast)
+	}
+	c, err := SharedChecked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.NamesSettled || c.ProviderFirst || c.ProviderLast {
+		t.Fatalf("a new install's shared settings, checked: settled %v first %v last %v", c.NamesSettled, c.ProviderFirst, c.ProviderLast)
+	}
+}

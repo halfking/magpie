@@ -716,7 +716,7 @@ switch that anyone with the file and the passphrase can use those accounts.
   takes magpie's own copies only (`carried`): not an agent's own account
   (`own`), not one in an agent's own home (`Home`), not a hidden row, not a
   `plugin:` row, not a retired built-in. Codex's live auth.json goes as its
-  own record. Plugins' sign-ins come from [`plugin.CarriedAuth`](../../internal/plugin/carry.go).
+  own record. Plugins' sign-ins come from [`plugin.AuthEntries`](../../internal/plugin/carry.go).
   Each record has an id that names the account (agent, lower-case email and
   organisation; or the account key), its time of renewal and a hash; ids two
   rows share are left out on both sides, as no one can tell which is which.

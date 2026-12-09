@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -346,7 +347,7 @@ func readResponses(body []byte, facts bool) (*Request, error) {
 func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, error) {
 	decode := decodeJSON
 	if facts {
-		decode = decodeJSONView
+		decode = decodeJSONFacts
 	}
 	// Responses Lite's tools, sent as the first input item (#350)
 	body = liftAdditionalTools(body)
@@ -374,7 +375,8 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 	}
 	var found []rTool // what Codex's tool searches found
 	var s string
-	if decodeJSON(q.Input, &s) == nil {
+	trimmedIn := trimJSON(q.Input)
+	if (len(trimmedIn) == 0 || trimmedIn[0] != '[') && decodeJSON(q.Input, &s) == nil {
 		r.Messages = append(r.Messages, Message{Role: "user", Parts: []Part{{Kind: Text, Text: s}}})
 	} else {
 		var items []rItem
@@ -415,7 +417,11 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 					role = "assistant"
 				}
 				var parts []Part
-				if !facts || role != "assistant" {
+				if facts {
+					if role != "assistant" {
+						parts = responsesFactParts(it.Content)
+					}
+				} else {
 					parts = responsesParts(it.Content)
 				}
 				if it.Role == "system" || it.Role == "developer" {
@@ -1163,18 +1169,57 @@ func withoutSearchCalls(body []byte) []byte {
 // interrupted, or failed with no answer — is the user's next turn, as a
 // message after a Chat tool message or an Anthropic tool_result message
 // is, and turnIn tells it so.
+//
+// Each run of messages it joins gets one slice of its parts' sum, and out
+// is made for the runs: grown an append at a time they were copied again
+// and again, ~670 KB of a long Codex turn's reading. A joined message's
+// parts are always a slice of their own, so nothing is written into one
+// of msgs'.
 func mergeTurns(msgs []Message) []Message {
-	var out []Message
-	for _, m := range msgs {
-		if n := len(out); n > 0 && out[n-1].Role == m.Role && (m.Role == "user" || m.Role == "assistant") {
-			at := len(out[n-1].Parts)
-			out[n-1].Parts = append(out[n-1].Parts, m.Parts...)
-			if m.Role == "user" && len(m.Parts) > 0 && !slices.ContainsFunc(m.Parts, isResult) && slices.ContainsFunc(out[n-1].Parts[:at], isResult) {
-				out[n-1].Parts[at].opens = true
-			}
+	joins := func(i int) bool {
+		r := msgs[i].Role
+		return i > 0 && msgs[i-1].Role == r && (r == "user" || r == "assistant")
+	}
+	runs := 0
+	for i := range msgs {
+		if !joins(i) {
+			runs++
+		}
+	}
+	if runs == 0 {
+		return nil
+	}
+	out := make([]Message, 0, runs)
+	for i := 0; i < len(msgs); {
+		j := i + 1
+		for j < len(msgs) && joins(j) {
+			j++
+		}
+		if j == i+1 {
+			out = append(out, msgs[i])
+			i = j
 			continue
 		}
-		out = append(out, m)
+		n := 0
+		for _, m := range msgs[i:j] {
+			n += len(m.Parts)
+		}
+		if n == 0 {
+			// nothing to join: the first one's parts as they were, nil or not
+			out = append(out, msgs[i])
+			i = j
+			continue
+		}
+		parts := make([]Part, 0, n)
+		for k, m := range msgs[i:j] {
+			at := len(parts)
+			parts = append(parts, m.Parts...)
+			if k > 0 && m.Role == "user" && len(m.Parts) > 0 && !slices.ContainsFunc(m.Parts, isResult) && slices.ContainsFunc(parts[:at], isResult) {
+				parts[at].opens = true
+			}
+		}
+		out = append(out, Message{Role: msgs[i].Role, Parts: parts})
+		i = j
 	}
 	return out
 }
@@ -1213,9 +1258,149 @@ func responseInstructions(r *Request) *Request {
 	return &out
 }
 
+// responsesFactParts reads the part kinds and text of a Responses message for
+// readFacts without unquoting or copying inline image/file payloads.
+func responsesFactParts(raw json.RawMessage) []Part {
+	trimmed := trimJSON(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		if s, ok := factStringView(trimmed); ok && s != "" {
+			return []Part{{Kind: Text, Text: s}}
+		}
+		return nil
+	}
+	if trimmed[0] != '[' {
+		return nil
+	}
+	var out []Part
+	fallback := false
+	eachElement(trimmed, func(el []byte) bool {
+		if len(el) == 0 || bytes.Equal(el, []byte("null")) {
+			return true
+		}
+		if el[0] != '{' {
+			fallback = true
+			return false
+		}
+		var typ, textRaw, imgRaw, fileData, fileURL, fileID, fileName, fileObj []byte
+		eachMember(el, func(k, v []byte) bool {
+			switch {
+			case keyIs(k, "type"):
+				if v[0] != '"' && v[0] != 'n' {
+					fallback = true
+					return false
+				}
+				if s, ok := stringBytes(v); ok {
+					typ = s
+				}
+			case keyIs(k, "text"):
+				if v[0] != '"' && v[0] != 'n' {
+					fallback = true
+					return false
+				}
+				textRaw = v
+			case keyIs(k, "image_url"):
+				imgRaw = v
+			case keyIs(k, "file_data"):
+				fileData = v
+			case keyIs(k, "file_url"):
+				fileURL = v
+			case keyIs(k, "file_id"):
+				fileID = v
+			case keyIs(k, "filename"):
+				fileName = v
+			case keyIs(k, "file"):
+				fileObj = v
+			case isFoldOnlyKey(k, "type"), isFoldOnlyKey(k, "text"),
+				isFoldOnlyKey(k, "image_url"), isFoldOnlyKey(k, "file_data"),
+				isFoldOnlyKey(k, "file_url"), isFoldOnlyKey(k, "file_id"),
+				isFoldOnlyKey(k, "filename"), isFoldOnlyKey(k, "file"):
+				fallback = true
+				return false
+			}
+			return true
+		})
+		if fallback {
+			return false
+		}
+		switch string(typ) {
+		case "input_text", "output_text", "text":
+			var t string
+			if len(textRaw) > 0 && textRaw[0] == '"' {
+				var ok bool
+				if t, ok = factStringView(textRaw); !ok {
+					fallback = true
+					return false
+				}
+			}
+			out = append(out, Part{Kind: Text, Text: t})
+		case "input_image":
+			if jsonStringNonEmpty(imgRaw) {
+				out = append(out, Part{Kind: Image})
+			}
+		case "input_file":
+			var nestedFD, nestedFID []byte
+			if len(fileObj) > 0 && fileObj[0] == '{' {
+				eachMember(fileObj, func(k, v []byte) bool {
+					switch {
+					case keyIs(k, "file_data"):
+						nestedFD = v
+					case keyIs(k, "file_id"):
+						nestedFID = v
+					case isFoldOnlyKey(k, "file_data"), isFoldOnlyKey(k, "file_id"):
+						fallback = true
+						return false
+					}
+					return true
+				})
+				if fallback {
+					return false
+				}
+			}
+			var srcRaw []byte
+			switch {
+			case jsonStringNonEmpty(fileData):
+				srcRaw = fileData
+			case jsonStringNonEmpty(fileURL):
+				srcRaw = fileURL
+			case jsonStringNonEmpty(nestedFD):
+				srcRaw = nestedFD
+			}
+			if len(srcRaw) > 0 {
+				if jsonDataNonEmpty(srcRaw) {
+					out = append(out, Part{Kind: File})
+				} else {
+					fallback = true
+					return false
+				}
+			} else if jsonStringNonEmpty(fileID) || jsonStringNonEmpty(nestedFID) {
+				var fn string
+				if jsonStringNonEmpty(fileName) {
+					var ok bool
+					if fn, ok = factStringView(fileName); !ok {
+						fallback = true
+						return false
+					}
+				}
+				if videoFileType("", fn) == "" {
+					out = append(out, Part{Kind: File})
+				}
+			}
+		}
+		return true
+	})
+	if fallback {
+		return responsesParts(raw)
+	}
+	return out
+}
+
 func responsesParts(raw json.RawMessage) []Part {
+	trimmed := trimJSON(raw)
 	var s string
-	if decodeJSON(raw, &s) == nil {
+	if (len(trimmed) == 0 || trimmed[0] != '[') && decodeJSON(raw, &s) == nil {
 		if s == "" {
 			return nil
 		}
@@ -1820,6 +2005,18 @@ type responsesDecoder struct {
 	// thought: a summary part of the open reasoning item has given text,
 	// so the next part is set apart from it
 	thought bool
+	// customs are the custom_tool_calls streaming, read as function calls
+	// (asFunctionCall)
+	customs []*customCall
+	// given are the calls given the client, by "id:"+item id and
+	// "call:"+call_id: a call whose item is done with none of its events
+	// before is given then, once
+	given map[string]bool
+	// gave: the client was given something (text, a call, a search);
+	// dropped and unknown are the output items it wasn't, a call it had
+	// to run and a kind magpie doesn't know (noteItem)
+	gave             bool
+	dropped, unknown []string
 }
 
 // rCall is a function_call item added before its arguments came (#3985):
@@ -1983,6 +2180,37 @@ func pickArgs(streamed, done string) string {
 }
 
 func (d *responsesDecoder) decode(data string, emit func(Event)) error {
+	lines, ok := d.asFunctionCall(data)
+	if !ok {
+		return d.decodeEvent(data, emit)
+	}
+	for _, line := range lines {
+		if err := d.decodeEvent(line, emit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// noteGiven notes the call an item is as given the client.
+func (d *responsesDecoder) noteGiven(it rItem) {
+	if d.given == nil {
+		d.given = map[string]bool{}
+	}
+	if it.ID != "" {
+		d.given["id:"+it.ID] = true
+	}
+	if it.CallID != "" {
+		d.given["call:"+it.CallID] = true
+	}
+}
+
+// wasGiven: the call an item is went to the client already.
+func (d *responsesDecoder) wasGiven(it rItem) bool {
+	return it.ID != "" && d.given["id:"+it.ID] || it.CallID != "" && d.given["call:"+it.CallID]
+}
+
+func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 	var ev struct {
 		Type  string `json:"type"`
 		Delta string `json:"delta"`
@@ -2036,7 +2264,8 @@ func (d *responsesDecoder) decode(data string, emit func(Event)) error {
 				d.waiting = append(d.waiting, c)
 				return nil
 			}
-			d.called, d.calling = true, true
+			d.called, d.calling, d.gave = true, true, true
+			d.noteGiven(ev.Item)
 			emit(Event{Kind: KToolStart, ID: ev.Item.CallID, Name: ev.Item.Name})
 		}
 		if ev.Item.Type == "reasoning" {
@@ -2052,6 +2281,7 @@ func (d *responsesDecoder) decode(data string, emit func(Event)) error {
 		}
 	case "response.output_text.delta":
 		d.endCall(emit)
+		d.gave = d.gave || ev.Delta != ""
 		emit(Event{Kind: KText, Text: ev.Delta})
 	case "response.reasoning_summary_part.added":
 		// a summary comes in parts, each a heading and its paragraph; a
@@ -2094,6 +2324,7 @@ func (d *responsesDecoder) decode(data string, emit func(Event)) error {
 			d.full = ev.Arguments
 		}
 	case "response.output_item.done":
+		d.noteItem(ev.Item.Type)
 		if ev.Item.Type == "function_call" {
 			if d.giving == nil {
 				if c := d.waitingCall(ev.Item.ID, ev.OutputIndex); c != nil {
@@ -2104,6 +2335,17 @@ func (d *responsesDecoder) decode(data string, emit func(Event)) error {
 					}
 					return d.give(c, emit)
 				}
+			}
+			if !d.calling && d.giving == nil && !d.wasGiven(ev.Item) {
+				// done with none of its events before it (an upstream
+				// that streams a call only whole): given now, whole
+				d.called, d.gave = true, true
+				d.noteGiven(ev.Item)
+				emit(Event{Kind: KToolStart, ID: ev.Item.CallID, Name: ev.Item.Name})
+				if args := cmp.Or(string(ev.Item.Arguments), "{}"); args != "" {
+					emit(Event{Kind: KToolArgs, Text: args})
+				}
+				return d.giveWaiting(false, emit)
 			}
 			if ev.Item.Arguments != "" {
 				d.full = string(ev.Item.Arguments)
@@ -2143,6 +2385,7 @@ func (d *responsesDecoder) decode(data string, emit func(Event)) error {
 					hits = append(hits, Hit{Title: src.URL, URL: src.URL})
 				}
 			}
+			d.gave = true
 			emit(Event{Kind: KSearch, Text: a.Query, Hits: hits})
 		}
 	case "response.completed", "response.incomplete", "response.failed":
@@ -2160,14 +2403,22 @@ func (d *responsesDecoder) decode(data string, emit func(Event)) error {
 				status, said = fs, fsaid
 			}
 			if status == 0 {
-				status = namedEventStatus(data)
+				// its code and words, not its message alone (#9421)
+				status = eventStatus(data)
 			}
-			emit(Event{Kind: KError, Text: cmp.Or(msg, streamErrorText(data)), Code: code, Status: status, Said: said, Resets: saidResets(data, time.Now())})
+			emit(Event{Kind: KError, Text: cmp.Or(msg, streamErrorText(data)), Code: code, Status: status, Said: said,
+				Resets: saidResets(data, time.Now()), VendorCode: streamErrorCode(data, code)})
 			return nil
 		}
 		// the reply ends: every call still waiting goes before its stop
 		if err := d.giveWaiting(true, emit); err != nil {
 			return err
+		}
+		// a reply that left out a call its client had to run is not a
+		// reply with nothing more to do (responsesItemFate)
+		if why := d.unrun(); why != "" {
+			emit(Event{Kind: KError, Text: why, Status: http.StatusBadGateway})
+			return nil
 		}
 		stop := "stop"
 		if ev.Response.Status == "incomplete" {
@@ -2180,7 +2431,7 @@ func (d *responsesDecoder) decode(data string, emit func(Event)) error {
 			stop = "tool"
 		} else {
 			for _, it := range ev.Response.Output {
-				if it.Type == "function_call" {
+				if it.Type == "function_call" || it.Type == "custom_tool_call" || it.Type == "tool_search_call" {
 					stop = "tool"
 				}
 			}
@@ -2199,9 +2450,10 @@ func (d *responsesDecoder) decode(data string, emit func(Event)) error {
 			status, said = fs, fsaid
 		}
 		if status == 0 {
-			status = namedEventStatus(data)
+			status = eventStatus(data)
 		}
-		emit(Event{Kind: KError, Text: cmp.Or(msg, streamErrorText(data)), Code: code, Status: status, Said: said, Resets: saidResets(data, time.Now())})
+		emit(Event{Kind: KError, Text: cmp.Or(msg, streamErrorText(data)), Code: code, Status: status, Said: said,
+			Resets: saidResets(data, time.Now()), VendorCode: streamErrorCode(data, code)})
 	}
 	return nil
 }
@@ -2611,11 +2863,7 @@ func (e *responsesEncoder) event(ev Event) {
 	case KError:
 		e.closeItem()
 		e.release("")
-		code := "server_error"
-		if ev.Code != "" {
-			code = ev.Code
-		}
-		failed := map[string]any{"code": code, "message": ev.Text}
+		failed := map[string]any{"code": cmp.Or(ev.Code, ev.VendorCode, responsesCodeFor(ev.Status, ev.Text)), "message": ev.Text}
 		saidError(failed, ev.Said)
 		resetsSaid(failed, ev.Resets)
 		e.send("response.failed", map[string]any{"response": e.response("failed", map[string]any{"error": failed})})

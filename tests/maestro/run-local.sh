@@ -14,7 +14,7 @@
 #   2. tests/maestro/.env.local（MAGPIE_URL / GATEWAY_URL / GATEWAY_PROVIDER_ID /
 #      GATEWAY_MAGPIE_HOST / GATEWAY_MAGPIE_BASE / GATEWAY_ADMIN_USER /
 #      GATEWAY_ADMIN_PASSWORD；模板见 env.yaml）
-#   3. Chrome（MAESTRO_CHROME_BIN 可指定）与 JDK 17（MAESTRO_JAVA_HOME）
+#   3. Chrome（MAESTRO_CHROME_BIN 可指定）与 JDK 17 或更高（MAESTRO_JAVA_HOME）
 #
 # 产物：tests/maestro/reports/<时间戳>/<flow>.log 与截图、summary.txt
 set -euo pipefail
@@ -25,6 +25,8 @@ cd "${HERE}"
 DRIVER_PORT="${MAESTRO_DRIVER_PORT:-9222}"
 REPORT_ROOT="${HERE}/reports/${RUN_STAMP:-$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "${REPORT_ROOT}"
+# 产物里会有 Maestro 展开后的口令（commands.json），目录只给属主看
+chmod 700 "${REPORT_ROOT}"
 
 # ── 1. 选 flow ───────────────────────────────────────────────────────────────
 FLOWS=()
@@ -69,7 +71,25 @@ find_jdk() {
   printf ''
 }
 JAVA_HOME_CANDIDATE="$(find_jdk)"
-[ -n "${JAVA_HOME_CANDIDATE}" ] || { echo "!! 找不到 JDK 17（设 MAESTRO_JAVA_HOME）" >&2; exit 2; }
+[ -n "${JAVA_HOME_CANDIDATE}" ] || { echo "!! 找不到 JDK 17 或更高（设 MAESTRO_JAVA_HOME）" >&2; exit 2; }
+# 认一下版本：Maestro 要 17+，但选到 8 之类会跑不起来（java_home -v 17 的
+# 语义是「17 及以上」，本机实测会给出 24）
+jdk_major() {
+  local j="${1}/bin/java"
+  [ -x "${j}" ] || j="${1}/bin/java.exe"
+  [ -x "${j}" ] || { printf '0'; return; }
+  local v major minor
+  v="$("${j}" -version 2>&1 | head -1 | sed -n 's/.*version "\([0-9][0-9]*\)\.\([0-9]*\).*/\1 \2/p')"
+  major="$(printf '%s' "${v}" | cut -d' ' -f1)"; minor="$(printf '%s' "${v}" | cut -d' ' -f2)"
+  if [ "${major}" = "1" ]; then printf '8'; return; fi   # 1.8.0 是 Java 8
+  printf '%s' "${major:-0}"
+}
+JDK_MAJOR="$(jdk_major "${JAVA_HOME_CANDIDATE}")"
+if [ "${JDK_MAJOR}" -lt 17 ]; then
+  echo "!! 选到的 JDK 是 ${JDK_MAJOR}（${JAVA_HOME_CANDIDATE}），Maestro 要 17 或更高：设 MAESTRO_JAVA_HOME 指向一个 17+ 的 JDK" >&2
+  exit 2
+fi
+echo "== JDK ${JDK_MAJOR}（${JAVA_HOME_CANDIDATE}）"
 export JAVA_HOME="${JAVA_HOME_CANDIDATE}"
 export PATH="${JAVA_HOME}/bin:${PATH}"
 command -v maestro >/dev/null 2>&1 || PATH="$HOME/.maestro/bin:$PATH"   # Windows 默认安装位
@@ -145,6 +165,28 @@ E_ARGS=(
 )
 echo "== 跑 ${#FLOWS[@]} 个 flow → ${REPORT_ROOT}"
 FAILS=0
+FAILED_FLOWS=()
+# 每个 flow 限时：maestro 没有 --timeout，CDP 卡死时 tapOn/inputText 会一直等，
+# 挂起与通过都不产出结论（2026-12-09 审计）。超时的 flow 记 FAIL 并继续下一个，
+# 不让整套卡在这里。
+FLOW_TIMEOUT="${MAESTRO_FLOW_TIMEOUT:-600}"
+run_maestro() {
+  local name="$1"; shift
+  local marker="${REPORT_ROOT}/.timeout-${name}"
+  rm -f "${marker}"
+  "$@" >"${REPORT_ROOT}/${name}.log" 2>&1 &
+  local pid=$!
+  ( sleep "${FLOW_TIMEOUT}"; touch "${marker}" 2>/dev/null || true; kill -9 "${pid}" 2>/dev/null || true ) &
+  local watchdog=$!
+  local rc=0
+  wait "${pid}" 2>/dev/null || rc=$?
+  kill "${watchdog}" 2>/dev/null || true
+  wait "${watchdog}" 2>/dev/null || true
+  if [ -f "${marker}" ]; then
+    return 124
+  fi
+  return "${rc}"
+}
 # --driver-host-port 会触发 maestro 的端口 bind 探测（ServerSocket 试绑）：Chrome
 # 占着 127.0.0.1:<port> 时，Windows 上 wildcard 绑定必然 EADDRINUSE（macOS 靠
 # SO_REUSEADDR 语义放行）。WEB 驱动的 CdpClient 默认就连 localhost:9222，所以
@@ -156,25 +198,31 @@ fi
 for flow in "${FLOWS[@]}"; do
   name="$(basename "${flow}" .yaml)"
   echo "---- ${name}"
-  if maestro test \
+  if run_maestro "${name}" maestro test \
       ${PORT_ARGS+"${PORT_ARGS[@]}"} \
       --headless \
       --no-ansi \
       --screen-size "${MAESTRO_SCREEN_SIZE:-1280x2000}" \
       --test-output-dir "${REPORT_ROOT}/${name}" \
       "${E_ARGS[@]}" \
-      "${flow}" >"${REPORT_ROOT}/${name}.log" 2>&1; then
+      "${flow}"; then
     echo "   PASS"
   else
-    echo "   FAIL（日志 ${REPORT_ROOT}/${name}.log）"
+    rc=$?
+    if [ "${rc}" = "124" ]; then
+      echo "   FAIL（超时 ${FLOW_TIMEOUT}s，日志 ${REPORT_ROOT}/${name}.log）"
+    else
+      echo "   FAIL（退出 ${rc}，日志 ${REPORT_ROOT}/${name}.log）"
+    fi
     FAILS=$((FAILS + 1))
+    FAILED_FLOWS+=("${name}")
   fi
 done
 
-# 汇总
+# 汇总：权威是 FAILS 与 FAILED_FLOWS；不按日志里出现 "FAIL" 字样来数
 {
   echo "flows: ${#FLOWS[@]}  failed: ${FAILS}"
-  grep -l "FAIL" "${REPORT_ROOT}"/*.log 2>/dev/null || true
+  for f in ${FAILED_FLOWS+"${FAILED_FLOWS[@]}"}; do echo "failed: ${f}"; done
 } >"${REPORT_ROOT}/summary.txt"
 cat "${REPORT_ROOT}/summary.txt"
 [ "${FAILS}" -eq 0 ]
