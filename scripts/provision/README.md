@@ -99,7 +99,7 @@ launchctl kickstart -k gui/$(id -u)/com.magpie.provision.3am
 
 | 供应商 | 网关实测 | 说明 |
 | --- | --- | --- |
-| local | ✅ 200，1.1–4.0s | `local/glm-5.3`、`local/claude-sonnet-5-5`、`local/gpt-6.2-sol`、`local/minimax-m4`、`local/minimax-3.1-flash` 都通 |
+| local | ✅ 200，1.1–4.0s | `local/glm-5.3`、`local/claude-sonnet-5-5`、`local/gpt-6.2-sol`、`local/minimax-m4`、`local/minimax-m3.1-flash` 都通 |
 | kaixuan | ✅ 200，1.5s | 改用自己那把 key 后正常（见「踩过的坑（二）」） |
 | minimax-cn | ✅ 200，1.4s | `minimax-cn/MiniMax-M3` 通 |
 | zai-coding-plan | ✅ 200，1.3s | `zai-coding-plan/glm-5.1` 通 |
@@ -114,6 +114,22 @@ launchctl kickstart -k gui/$(id -u)/com.magpie.provision.3am
 智谱那五把 key（roocode / droid / openclaw / 套餐2 / 套餐3）实测全部 200。
 `apiclaude` 的 `凭据1` 实测 401（INVALID_API_KEY），`凭据2` 有效；
 两把都按规格配上了。
+
+## 踩过的坑（三）：规格里的 `minimax-3.1-flash` 拼错了
+
+上游 llm.itestu.cn 的模型名是 **`minimax-m3.1-flash`**（点号），
+规格里写的 `minimax-3.1-flash`（连字符）上游回 **400 invalid_model**。
+脚本按上游的名字配。
+
+## 踩过的坑（四）：`kaixuan` 会被你自己的 agent 关掉
+
+21:08 有一次 `magpie provider off kaixuan`——是本机 Claude Code 的
+gitsync-probe 会话跑的（`~/.claude/projects/-private-var-...-gitsync-probe-*/`）。
+不是脚本干的：脚本只整体替换它自己那六个 provider，从不写 `off` 字段，
+所以**每次跑都会把那六个 provider 恢复成开的**，但 `kaixuan` 不归它管，
+保持被关的状态。
+
+要恢复：`magpie provider on kaixuan`。
 
 ## 踩过的坑（二）：`local` 和 `kaixuan` 是同一个上游，不能用同一把 key
 

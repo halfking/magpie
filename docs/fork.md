@@ -40,6 +40,13 @@ answers every turn with a 502. Upstream's proxied drift has no such line.
   quota sync and the usage read, in one portable script. Its
   [`TEST-REPORT.md`](../scripts/gateway-register/TEST-REPORT.md) holds what
   each round found.
+- [`scripts/provision/`](../scripts/provision/) — put this fork's own vendor
+  set on a machine: llm.itestu.cn first, then Vapeur, MiniMax, Zhipu's
+  coding plan and the apiclaude relay on both its Anthropic and its OpenAI
+  face. The script writes the providers, asks each vendor for its model
+  list and sets the protocol each model is asked on; the other rebuilds the
+  app and puts it in `/Applications`. The
+  [`README.md`](../scripts/provision/README.md) has the runbook.
 - [`tests/maestro/`](../tests/maestro/) — the Maestro flows that drive both
   ends of it (the gateway and this magpie), and how to run them locally.
 

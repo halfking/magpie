@@ -293,7 +293,7 @@ Find them under Plugins › Discover › Gateway middleware. See [Gateway middle
 | **[Import links](https://usemagpie.ai/docs/import)** | "Add to magpie" buttons for provider websites |
 | **[Remote magpie](https://usemagpie.ai/docs/remote)** | Use one magpie's providers and groups from your other computers |
 | **[Docker](https://usemagpie.ai/docs/docker)** | Run magpie on a server or a NAS |
-| **Fork tooling** | [scripts/gateway-register/](scripts/gateway-register/) — register this magpie as an LLM Gateway provider and sync its models, quota and usage; [tests/maestro/](tests/maestro/) — the Maestro flows and how to run them locally; [docs/fork.md](docs/fork.md) — what this fork changes on top of upstream, and what it removed |
+| **Fork tooling** | [scripts/gateway-register/](scripts/gateway-register/) — register this magpie as an LLM Gateway provider and sync its models, quota and usage; [scripts/provision/](scripts/provision/) — set this fork's own vendor set (llm.itestu.cn first, then Vapeur, MiniMax, Zhipu, the apiclaude relay) on a machine, and rebuild and install the app; [tests/maestro/](tests/maestro/) — the Maestro flows and how to run them locally; [docs/fork.md](docs/fork.md) — what this fork changes on top of upstream, and what it removed |
 
 ## Privacy
 
