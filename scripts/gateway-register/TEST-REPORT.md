@@ -54,7 +54,7 @@
 
 - `magpie_gateway_register.py` — 一条龙：`identify / models / register / e2e / quota / usage / all`
 - `bind-via-ssh.sh` — 42P08 缓解的 SQL 绑定 fallback
-- 证据行：`VERIFY_PLATFORM / HOSTNAME / LAN_IP / CODE / MAGPIE_MODELS_* / BIND_MODELS / REGISTER_MODE / PROVIDER_ID / CREDENTIAL_ID / BINDINGS_AFTER / REGISTER_RESULT / E2E_STATUS / E2E_SECONDS / QUOTA_SYNC / USAGE_READ`
+- 证据行：`VERIFY_PLATFORM / HOSTNAME / LAN_IP / CODE / MAGPIE_MODELS_* / BIND_MODELS / REGISTER_MODE / PROVIDER_ID / CREDENTIAL_ID / CREDENTIAL_FAIL_HTTP / BINDINGS_AFTER / REGISTER_RESULT / E2E_STATUS / E2E_SECONDS / QUOTA_SYNC / USAGE_READ`（`--evidence-out <path>` 落盘，0600）
 
 ## 复跑方式
 
@@ -754,3 +754,83 @@ GOOS 收口）。①的根治在让 environSum 变廉价（生产侧，另议）
 `python scripts/gateway-register/magpie_gateway_register.py all --magpie
 http://127.0.0.1:3426 --probe-wait 5`（密钥见 .deployment-validation
 gitignored 文件）；Maestro：`bash tests/maestro/run-local.sh`。
+
+---
+
+## 2026-12-09 审计轮（上游同步后的第一轮复审）
+
+**范围**：`magpie_gateway_register.py`、`bind-via-ssh.sh`、本文件、`tests/maestro/**`。
+**方法**：读全文 + 用桩网关把各条结论路径跑一遍（不碰真网）。
+**背景**：这次审计跟着上游同步（upstream v0.1.6032）一起做，脚本与 Maestro 套件
+是本 fork 自有的，上游不收这两个目录（`git ls-tree upstream/main -- scripts/
+tests/` 为空），所以上游改动不会让它们失效，也从没人复审过它们。
+
+### 修了什么
+
+1. **幂等重跑的 PATCH 失败被记成 ok**（`fail-patch-http%s`）。PATCH 的 HTTP 状态
+   码被丢弃，随后照常 `REGISTER_RESULT=ok`、退出 0。桩网关 PATCH 返 403 时实测：
+   `exit=0`、`REGISTER_RESULT=ok`、base_url 仍是旧值——base_url 漂移没有自愈，
+   而证据说成功。这是第六轮「失败被覆盖成 ok」那一类缺陷的**另一处**（当时只
+   修了凭据创建路径，PATCH 这条路漏了）。现在 PATCH 非 200/201 即
+   `fail-patch-http%s` 且退出 1。
+2. **凭据全败时连结论行都没有**：一条凭据都没成时脚本直接 `return 1`，不写
+   `REGISTER_RESULT`——读证据的人只看到退出码 1，不知道是哪一步。现在记
+   `fail-cred`（一条成了、另一条没成仍是 `partial`）。
+3. **中间态与最终态抢同一个键**：凭据创建失败原先也写 `REGISTER_RESULT=
+   fail-cred-httpX`，末尾又写 `partial`/`ok`，一行有两个结论，按第一条读或按最后
+   一条读会得到不同的值。中间态改用 `CREDENTIAL_FAIL_HTTP`。
+4. **`all` 吞掉余量与用量的失败**：`cmd_quota`/`cmd_usage` 的返回值被丢弃，退出码
+   只来自 e2e。余量没同步、用量没读到，一条龙仍报成功。现在两者的失败都计入
+   退出码。
+5. **LAN 目标没绕开系统代理**：`http_json` 只对回环直连，同网段的地址照旧走
+   `http_proxy`。桩代理实测：`--magpie http://192.168.31.36:3426` 的请求带着
+   `Authorization: Bearer <caller key>` 发给了代理——密钥出网，且代理回不到那台
+   机器（第五轮「本地端口打不通」的未修完变体）。现在回环与 RFC1918 都直连。
+6. **创建响应里没有 provider id 也记 ok**：网关改了响应信封时，`pid` 为 None 仍
+   继续走完，`PROVIDER_ID=None`、`REGISTER_RESULT=ok`——实际什么都没注册。现在
+   记 `fail-no-provider-id` 并退出 1。
+7. **409 没有收敛成 PATCH**：脚本头承诺「已存在 → PATCH 收敛」，实现却是 409 就
+   失败退出。现在 409 时按 code 找到它并 PATCH 收敛。
+8. **网关地址没要求 https**：`--gateway http://…` 会被接受，admin JWT 与 Bearer
+   随请求明文外发。现在默认拒绝，要 http 得显式 `--allow-insecure-gateway`。
+9. **`bind-via-ssh.sh` 的 SQL 由参数原样拼接**：credential_id 直接进 SQL，模型名
+   原样拼进 `VALUES`——一个带单引号的模型名就能闭合引号跳出。现在 credential_id
+   必须是数字，模型名按 SQL 字面量转义（单引号加倍），换行/制表符拒绝；主机、
+   容器与库名可用 `SSH_HOST`/`SSH_CONTAINER`/`PG_USER`/`PG_DB` 覆盖（原来写死
+   `root@192.168.31.211`/`acc-pg17`/`llm_gateway`）。
+10. **Maestro 套件没有挂起保护**：`maestro` 没有 `--timeout`，CDP 卡死时
+    `tapOn`/`inputText` 会一直等，整套卡住且不产出 summary。现在每个 flow 有看门狗
+    （`MAESTRO_FLOW_TIMEOUT`，默认 600 秒），超时记 FAIL 并继续下一个。
+11. **汇总口径不权威**：summary 里靠 `grep -l FAIL` 找失败的 flow，日志里出现
+    "FAIL" 字样就可能被算进去。现在以 FAILS 计数与失败 flow 名单为准。
+12. **JDK 口径与实际不符**：文档写 JDK 17，`/usr/libexec/java_home -v 17` 的语义
+    是「17 及以上」（本机实测给出 24），`JAVA_HOME` 指的又是 21。现在核对主版本
+    号，低于 17 直接退出并说清怎么设；文档改成「17 或更高」。
+13. **产物目录的口令口径订正**：`tests/maestro/README.md` 原写「口令不落盘」，
+    实测 Maestro 会把展开后的 `-e` 写进产物的 `commands.json`（0644）——明文口令
+    落在本机 `reports/<时间戳>/` 里。目录改成 0700，文档改成如实口径（不进仓库，
+    但在本机）。
+
+### 证据与口径
+
+- 证据行新增：`CREDENTIAL_FAIL_HTTP`（凭据创建失败的中间态）、`REGISTER_RESULT`
+  的新取值 `fail-patch-http%s` / `fail-no-provider-id` / `fail-cred`。
+- 证据行落盘：`--evidence-out <path>`（0600）。原来 `RECORD` 只在内存里、证据行
+  只打到 stdout，要留档得自己重定向。
+
+### 复跑（本机）
+
+- `python3 scripts/gateway-register/test_verdicts.py` — 8 条全过（新增，桩网关）。
+  同一批用例放在修复前的脚本上：6 失败 1 错误。
+- `python3 -m py_compile` 两个脚本（ok）；`bash -n bind-via-ssh.sh`、
+  `bash -n tests/maestro/run-local.sh`（ok）；`bind-via-ssh.sh` 用桩 ssh 验过
+  转义与参数校验（`'zcode/O''Brien'`、非数字 credential_id 退出 2）。
+- 看门狗函数实测：卡死的 flow 返回 124，正常的 0，失败的 1。
+
+### 未做
+
+- 没有对真网关跑（无凭据、无活节点）：本轮只证明结论与退出码的口径，不证明
+  真网关上的注册仍然成功。
+- 没有实跑 Maestro（需要活的 magpie 节点与网关账号）：flow 断言与现行 GUI 文案
+  的比对依据是代码与上一次全绿运行的截图。
+- llm-gateway-go 仓不在本机：网关侧 7 个 API 路径的契约仍未证实。
