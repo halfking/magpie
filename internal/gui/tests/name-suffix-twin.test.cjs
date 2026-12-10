@@ -12,6 +12,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { suffixModes } = require("./reader.cjs");
 const { sheetIn } = require("./model-sheet.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
@@ -25,7 +26,7 @@ const KEYS = {
 
 function serve(lang) {
   const cur = { lang, theme: "light", plainNames: true, plainOwnNames: false };
-  const state = { agents: [{ id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: cur };
+  const state = { agents: [{ id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { ...cur, ...suffixModes(cur) } };
   const models = [{ id: "sol", name: "Sol", on: true, efforts: [], images: false, twin: true }];
   const provider = { id: "relay", name: "Relay", icon: "generic", chat: "https://relay.example/v1", responses: "", anthropic: "", models, agents: [], key: { set: true, masked: "sk-…1234" }, ready: true };
   const info = (id) => ({ id, ready: true });
@@ -46,7 +47,7 @@ function serve(lang) {
     if (url.pathname === "/boot.js") return r.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });
     if (url.pathname === "/wails/runtime.js") return r.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json(state);
-    if (url.pathname === "/api/settings") return json(cur);
+    if (url.pathname === "/api/settings") return json({ ...cur, ...suffixModes(cur) });
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/gateway/trace") {
       if (url.searchParams.get("wait")) return new Promise(() => {});

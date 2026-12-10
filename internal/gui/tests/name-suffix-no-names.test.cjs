@@ -14,7 +14,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 const { sheetIn, sheetDone } = require("./model-sheet.cjs");
-const { recordNavigationErrors } = require("./reader.cjs");
+const { recordNavigationErrors, suffixModes } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const said = {
@@ -28,7 +28,7 @@ const names = { en: "Model settings", zh: "模型设置" };
 
 function serve(lang, agents, late = 0) {
   const cur = { lang, theme: "light", plainNames: false, plainOwnNames: false };
-  const state = { agents, profiles: [], settings: cur };
+  const state = { agents, profiles: [], settings: { ...cur, ...suffixModes(cur) } };
   const models = [{ id: "glm-4.6", name: "GLM-4.6", default: "glm-4.6", on: true, efforts: [], images: false }];
   const provider = { id: "relay", name: "Relay", icon: "generic", chat: "https://relay.example/v1", responses: "", anthropic: "", models, agents: [], key: { set: true, masked: "sk-…1234" }, ready: true };
   const groups = { models: [{ id: "relay/glm-4.6", name: "GLM-4.6", providerName: "Relay", icon: "generic" }], pools: [],
@@ -40,7 +40,7 @@ function serve(lang, agents, late = 0) {
     if (url.pathname === "/wails/runtime.js") return r.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     // late: the agents read after the page is drawn, as at a start (#1519)
     if (url.pathname === "/api/state") return setTimeout(() => json(state).catch(() => {}), late);
-    if (url.pathname === "/api/settings") return json(cur);
+    if (url.pathname === "/api/settings") return json({ ...cur, ...suffixModes(cur) });
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/gateway/trace") {
       if (url.searchParams.get("wait")) return new Promise(() => {});

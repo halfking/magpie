@@ -11,7 +11,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { agentRow } = require("./reader.cjs");
+const { agentRow, suffixModes } = require("./reader.cjs");
 
 const assets = process.env.MAGPIE_ASSETS || path.resolve(__dirname, "../assets");
 const words = {
@@ -45,15 +45,15 @@ async function openPage(t, engine, lang, width) {
     const url = new URL(route.request().url()), json = (data) => route.fulfill({ json: data });
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs={lang:${JSON.stringify(lang)},theme:"light",web:false};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
-    if (url.pathname === "/api/state") return json({ agents, profiles: [], settings: cur });
-    if (url.pathname === "/api/settings") return json(cur);
+    if (url.pathname === "/api/state") return json({ agents, profiles: [], settings: { ...cur, ...suffixModes(cur) } });
+    if (url.pathname === "/api/settings") return json({ ...cur, ...suffixModes(cur) });
     if (url.pathname === "/api/settings/agent-suffix") {
       const body = route.request().postDataJSON();
       posts.push(body);
       const own = { ...cur.agentSuffix };
       if (body.mode) own[body.agent] = body.mode; else delete own[body.agent];
       cur.agentSuffix = own;
-      return json(cur);
+      return json({ ...cur, ...suffixModes(cur) });
     }
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/usage/quotas") return json([]);

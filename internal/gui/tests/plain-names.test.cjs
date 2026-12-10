@@ -9,7 +9,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { watchSettingsReads, settingsDrawn } = require("./reader.cjs");
+const { watchSettingsReads, settingsDrawn, suffixModes, setSuffixMode } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -34,12 +34,12 @@ function server(lang, posted) {
     const json = (data) => route.fulfill({ json: data });
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:false};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
-    if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme: "light" }, fx: cur.fx });
+    if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme: "light", ...suffixModes(cur) }, fx: cur.fx });
     if (url.pathname === "/api/settings/plain-names") {
       const body = req.postDataJSON();
       posted.push(["plain-names", body]);
-      cur = { ...cur, plainNames: body.mode === "off", plainOwnNames: body.mode === "own" };
-      return json(cur);
+      cur = setSuffixMode(cur, body.mode);
+      return json({ ...cur, ...suffixModes(cur) });
     }
     if (url.pathname === "/api/settings") {
       if (req.method() === "POST") {
@@ -47,7 +47,7 @@ function server(lang, posted) {
         posted.push(["settings", body]);
         cur = { ...cur, ...body };
       }
-      return json(cur);
+      return json({ ...cur, ...suffixModes(cur) });
     }
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/usage/quotas") return json([]);

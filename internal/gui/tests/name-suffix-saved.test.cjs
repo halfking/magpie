@@ -13,7 +13,7 @@
 // is written. Every language, at a wide and a narrow window.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
-const { openPage } = require("./reader.cjs");
+const { openPage, suffixModes } = require("./reader.cjs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
@@ -25,7 +25,7 @@ function serve(lang, saved, { stateDelay = 0 } = {}, posts) {
   const cur = { lang, theme: "light", ...saved };
   // the state carries the saved settings as /api/state does: the raw
   // settings.json, without Settings' extras (version, dir, gateway)
-  const state = { agents: [{ id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { ...cur } };
+  const state = { agents: [{ id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { ...cur, ...suffixModes(cur) } };
   const models = [{ id: "sol-2026-preview-long", name: "My Sol", default: "sol-2026-preview-long", on: true, efforts: [], images: false }];
   const provider = { id: "relay", name: "Relay", icon: "generic", chat: "https://relay.example/v1", responses: "", anthropic: "", models, agents: [], key: { set: true, masked: "sk-…1234" }, ready: true };
   const groups = { models: [{ id: "relay/sol-2026-preview-long", name: "My Sol", providerName: "Relay", icon: "generic" }], pools: [],
@@ -40,7 +40,7 @@ function serve(lang, saved, { stateDelay = 0 } = {}, posts) {
       if (stateDelay) await new Promise((res) => setTimeout(res, stateDelay));
       return json(state);
     }
-    if (url.pathname === "/api/settings") return json({ ...cur, version: "0.1.1140", dir: "~/.config/magpie", gateway: "http://127.0.0.1:3999" });
+    if (url.pathname === "/api/settings") return json({ ...cur, version: "0.1.1140", dir: "~/.config/magpie", gateway: "http://127.0.0.1:3999", ...suffixModes(cur) });
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/gateway/trace") {
       if (url.searchParams.get("wait")) return new Promise(() => {});

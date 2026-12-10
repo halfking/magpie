@@ -1266,6 +1266,21 @@ const (
 // SuffixOff, SuffixID or SuffixFirst.
 func SuffixMode() string { return suffixModeOf(settings.Load(), "") }
 
+// SuffixModeOf is how the lists name models under those settings:
+// SuffixMode is it for the ones now. The page is told this instead of
+// working the rule out again, which it did a second way (the rule is
+// here, and the page's copy missed what a file that never chose says).
+func SuffixModeOf(s settings.Settings) string { return suffixModeOf(s, "") }
+
+// SuffixModeBaseOf is how the lists would name models under those
+// settings with the page's two over it (Model IDs as names, Provider
+// before model names) off: the mode under them, which is what the page
+// asks for when one of the two is turned off.
+func SuffixModeBaseOf(s settings.Settings) string {
+	s.IDNames, s.ProviderFirst = false, false
+	return suffixModeOf(s, "")
+}
+
 // SuffixModeFor is how the lists of the agent of that id name models: its
 // own mode (AgentSuffix), else SuffixMode.
 func SuffixModeFor(agent string) string { return suffixModeOf(settings.Load(), agent) }

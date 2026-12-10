@@ -10,13 +10,14 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { suffixModes, setSuffixMode } = require("./reader.cjs");
 const { sheetIn, sheetDone } = require("./model-sheet.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
 function serve(lang, posts, plainNames, saves = []) {
   let cur = { lang, theme: "light", plainNames, plainOwnNames: false };
-  const state = { agents: [{ id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light", plainNames } };
+  const state = { agents: [{ id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light", plainNames, ...suffixModes({ plainNames }) } };
   const models = [
     { id: "relaya/deepseek-chat", name: "DeepSeek Chat · Relay A", plain: "DeepSeek Chat", by: "Relay A", on: true, efforts: [], images: false },
   ];
@@ -31,10 +32,10 @@ function serve(lang, posts, plainNames, saves = []) {
     if (url.pathname === "/api/settings/plain-names") {
       const body = req.postDataJSON();
       posts.push(body);
-      cur = { ...cur, plainNames: body.mode === "off", plainOwnNames: body.mode === "own" };
+      cur = setSuffixMode(cur, body.mode);
       return json(cur);
     }
-    if (url.pathname === "/api/settings") return json(cur);
+    if (url.pathname === "/api/settings") return json({ ...cur, ...suffixModes(cur) });
     if (url.pathname === "/api/provider/save") { saves.push(req.postDataJSON()); return json({ id: provider.id }); }
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/gateway/trace") {

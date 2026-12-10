@@ -20632,9 +20632,12 @@ const IN_USE = "|*";
 // renderTrayUsage: the subscriptions and plans whose windows show beside
 // the tray icon, side by side. The cards are the Usage page's, asked for
 // when the menu opens; any number are ticked in it.
+// suffixMode: how the agents' lists name models now, as the server says
+// it (provider.SuffixMode, in the settings the page reads): the rule is
+// the server's, and the page doesn't work it out a second way
 // suffixSegs: a model named with its provider's after it, but the user's
 // own (#92), or none (#335); from the state's settings (#1433)
-function suffixMode(s = state.settings || {}) { return s.idNames ? "id" : s.providerFirst ? "first" : s.plainNames ? "off" : s.plainOwnNames ? "own" : s.providerLast ? "on" : "first"; }
+function suffixMode(s = state.settings || {}) { return s.suffixMode || "first"; }
 function suffixSegs(drawn) {
   const mode = suffixMode();
   const seg = segs([["off", t("Off")], ["own", t("Not on names I set")], ["on", t("On")]], mode, (v) =>
