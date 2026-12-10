@@ -12,6 +12,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { suffixModes } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const fetched = new Date(Date.now() - 3600e3).toISOString();
@@ -35,8 +36,8 @@ function serve(lang) {
     const json = (data) => route.fulfill({ json: data });
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true,textSize:100};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
-    if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme: "light", textSize: 100, idNames: true } });
-    if (url.pathname === "/api/settings") return json({ lang, theme: "light", textSize: 100, idNames: true, plainOwnNames: true, version: "0.1.400", gateway: "http://127.0.0.1:3425" });
+    if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme: "light", textSize: 100, idNames: true, ...suffixModes({ idNames: true }) } });
+    if (url.pathname === "/api/settings") return json({ lang, theme: "light", textSize: 100, idNames: true, plainOwnNames: true, version: "0.1.400", gateway: "http://127.0.0.1:3425", ...suffixModes({ idNames: true, plainOwnNames: true }) });
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/providers") return json(providers());
     if (url.pathname === "/api/usage/quotas") return json([]);

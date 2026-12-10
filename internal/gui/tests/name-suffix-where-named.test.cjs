@@ -17,6 +17,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { suffixModes, setSuffixMode } = require("./reader.cjs");
 const { sheetIn, sheetDone } = require("./model-sheet.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
@@ -45,10 +46,10 @@ function serve(lang, posts) {
     if (url.pathname === "/api/settings/plain-names") {
       const body = req.postDataJSON();
       posts.push(body);
-      cur = { ...cur, plainNames: body.mode === "off", plainOwnNames: body.mode === "own" };
+      cur = setSuffixMode(cur, body.mode);
       return json(cur);
     }
-    if (url.pathname === "/api/settings") return json(cur);
+    if (url.pathname === "/api/settings") return json({ ...cur, ...suffixModes(cur) });
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/gateway/trace") {
       if (url.searchParams.get("wait")) return new Promise(() => {});

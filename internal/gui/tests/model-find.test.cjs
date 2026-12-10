@@ -11,6 +11,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { suffixModes, setSuffixMode } = require("./reader.cjs");
 const { sheetIn, sheetDone } = require("./model-sheet.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
@@ -23,7 +24,7 @@ const words = {
 
 function serve(lang, posts) {
   let cur = { lang, theme: "light", plainNames: false, plainOwnNames: false };
-  const state = { agents: [], profiles: [], settings: { lang, theme: "light" } };
+  const state = { agents: [], profiles: [], settings: { lang, theme: "light", ...suffixModes({}) } };
   const models = Array.from({ length: 300 }, (_, i) => ({ id: `sol-${i}-preview`, name: `Sol ${i}`, on: true, efforts: [], images: false }));
   const small = { id: "small", name: "Small", icon: "generic", chat: "https://small.example/v1", responses: "", anthropic: "", models: models.slice(0, 5), agents: [], key: { set: true, masked: "sk-…5678" }, ready: true };
   const provider = { id: "relay", name: "Relay", icon: "generic", chat: "https://relay.example/v1", responses: "", anthropic: "", models, agents: [], key: { set: true, masked: "sk-…1234" }, ready: true };
@@ -36,10 +37,10 @@ function serve(lang, posts) {
     if (url.pathname === "/api/settings/plain-names") {
       const body = req.postDataJSON();
       posts.push(body);
-      cur = { ...cur, plainNames: body.mode === "off", plainOwnNames: body.mode === "own" };
+      cur = setSuffixMode(cur, body.mode);
       return json(cur);
     }
-    if (url.pathname === "/api/settings") return json(cur);
+    if (url.pathname === "/api/settings") return json({ ...cur, ...suffixModes(cur) });
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/gateway/trace") {
       if (url.searchParams.get("wait")) return new Promise(() => {});

@@ -71,7 +71,7 @@ window.drawGeneralMore = function drawGeneralMore(s, keep) {
   const ids = suffixMode(s) === "id";
   $("#idNamesRow").hidden = gatewayMode;
   $("#idNamesSegs").replaceChildren(segsOO(ids, (on) =>
-    writingPrefs(api("settings/plain-names", { mode: on ? "id" : suffixMode({ ...s, idNames: false, providerFirst: false }) }))
+    writingPrefs(api("settings/plain-names", { mode: on ? "id" : s.suffixModeBase || "first" }))
       .then((ns) => { prefs = state.settings = ns; renderSettings(); redrawSuffix(); })
       .catch(settingsErr)));
   // Provider before model names (Sinian__ on X): "DeepSeek · DeepSeek V4",
@@ -81,7 +81,7 @@ window.drawGeneralMore = function drawGeneralMore(s, keep) {
   const first = suffixMode(s) === "first";
   $("#firstNamesRow").hidden = gatewayMode;
   $("#firstNamesSegs").replaceChildren(segsOO(first, (on) =>
-    writingPrefs(api("settings/plain-names", { mode: on ? "first" : suffixMode({ ...s, idNames: false, providerFirst: false }) }))
+    writingPrefs(api("settings/plain-names", { mode: on ? "first" : s.suffixModeBase || "first" }))
       .then((ns) => { prefs = state.settings = ns; renderSettings(); redrawSuffix(); })
       .catch(settingsErr)));
   // Savings on group cards: the line under each routing group's Tokens

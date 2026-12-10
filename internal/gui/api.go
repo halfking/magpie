@@ -540,9 +540,15 @@ func currentFX() fxJSON {
 // settingsJSON is the Settings page: the two choices plus the facts it shows.
 type settingsJSON struct {
 	settings.Settings
-	Version string `json:"version"`
-	Dir     string `json:"dir"`     // where magpie keeps its files, as shown
-	Gateway string `json:"gateway"` // the local endpoint
+	// SuffixMode is how the agents' lists name models now, as
+	// provider.SuffixMode says it, and SuffixModeBase is the mode under
+	// the page's two over it (Model IDs as names, Provider before model
+	// names): the page reads both instead of working the rule out again.
+	SuffixMode     string `json:"suffixMode"`
+	SuffixModeBase string `json:"suffixModeBase"`
+	Version        string `json:"version"`
+	Dir            string `json:"dir"`     // where magpie keeps its files, as shown
+	Gateway        string `json:"gateway"` // the local endpoint
 	// Builtins are the built-in plugins: each one's switch, whether it
 	// runs and what of it is in use (builtins.go)
 	Builtins []builtinJSON `json:"builtins"`
@@ -1050,6 +1056,9 @@ func codexWindowUnder(st settings.Settings, model string) *codexRunWindow {
 
 func settingsState() settingsJSON {
 	s := settingsJSON{Settings: settings.Load(), Version: Version, Dir: tilde(settings.Dir()), Portable: settings.Portable() != "", Gateway: gateway.URL()}
+	// how the lists name models, and the mode under the page's two over
+	// it, so the page reads them instead of working the rule out again
+	s.SuffixMode, s.SuffixModeBase = provider.SuffixModeOf(s.Settings), provider.SuffixModeBaseOf(s.Settings)
 	s.AddrEnv = os.Getenv("MAGPIE_ADDR")
 	s.NameEnv = settings.EnvName()
 	s.Log = tilde(applog.Current())

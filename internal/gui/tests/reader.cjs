@@ -419,4 +419,28 @@ function recordNavigationErrors(page, engine, errors, onError = (e) => errors.pu
   });
 }
 
-module.exports = { openPage, openRequest, closeRequest, provPrefsProviders, openProvPrefs, inEditor, settled, inView, reach, wheelTo, click, openPart, openLibTab, watchSettingsReads, settingsDrawn, agentRow, openAgentSettings, pickItem, recordNavigationErrors };
+// suffixModes is how the server says the agents' lists name models now
+// (provider.SuffixMode) and the mode under the page's two over it (Model
+// IDs as names, Provider before model names): provider.SuffixModeBaseOf.
+// The page reads both instead of working the rule out again, so a fake
+// server says both, as the real one does.
+function suffixModes(s = {}) {
+  const base = s.plainNames ? "off" : s.plainOwnNames ? "own" : s.providerLast ? "on" : "first";
+  return { suffixMode: s.idNames ? "id" : s.providerFirst ? "first" : base, suffixModeBase: base };
+}
+
+// setSuffixMode is the mode a posted settings/plain-names leaves the
+// settings in, as provider.SetSuffixMode leaves them: the mode's own
+// flag on, the two over it off, and the choice under them (plain, own)
+// kept, so turning one of the two over off gives the one back.
+function setSuffixMode(s, mode) {
+  const next = { ...s, idNames: false, providerFirst: false, providerLast: false };
+  if (mode === "on") Object.assign(next, { plainNames: false, plainOwnNames: false, providerLast: true });
+  else if (mode === "own") Object.assign(next, { plainNames: false, plainOwnNames: true });
+  else if (mode === "off") Object.assign(next, { plainNames: true, plainOwnNames: false });
+  else if (mode === "id") next.idNames = true;
+  else if (mode === "first") next.providerFirst = true;
+  return next;
+}
+
+module.exports = { openPage, openRequest, closeRequest, provPrefsProviders, openProvPrefs, inEditor, settled, inView, reach, wheelTo, click, openPart, openLibTab, watchSettingsReads, settingsDrawn, agentRow, openAgentSettings, pickItem, recordNavigationErrors, suffixModes, setSuffixMode };

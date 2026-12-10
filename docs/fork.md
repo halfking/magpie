@@ -25,6 +25,12 @@ settings file written before the choice existed is read as it was
 too (`provider.SuffixFirst`), so what differs is which way it goes by
 default.
 
+Which way it is, is the server's to say (`provider.SuffixMode`), and the
+page reads it (`settingsState`'s `suffixMode`, with `suffixModeBase` for the
+mode under the page's two over it) instead of working the rule out a second
+way: the page's own copy missed what a file that never chose says, and it
+put the page over the budget the core's scripts are held to.
+
 ### The proxied drift says respect_system_proxy
 
 When Codex talks to magpie through a proxy that cannot reach this
