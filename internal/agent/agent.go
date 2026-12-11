@@ -94,6 +94,11 @@ type Option struct {
 	// is on (provider.IsUltraPick)
 	UltraOK bool `json:"ultraOk,omitempty"`
 	Ultra   bool `json:"ultra,omitempty"`
+	// Flat is set on a row of a list that is sorted by the models' names
+	// and has no group headers: each row says its provider in its name
+	// ("Claude Opus 5.5 · kaixuan"), so a header would say it twice
+	// (provider.PreferredFirst).
+	Flat bool `json:"flat,omitempty"`
 
 	// own: served on the agent's own sign-in (viaMagpie), for Same
 	own bool

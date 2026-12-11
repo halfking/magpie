@@ -93,7 +93,7 @@ func sameOption(a, b Option) bool {
 		a.Ref == b.Ref && a.Free == b.Free && a.Zero == b.Zero && a.Rate == b.Rate && a.RateWas == b.RateWas && a.Tag == b.Tag &&
 		a.Context == b.Context && a.Takes == b.Takes && a.Direct == b.Direct && a.Via == b.Via &&
 		a.Same == b.Same && a.Served == b.Served && a.Alias == b.Alias && a.FastFor == b.FastFor &&
-		a.Fast == b.Fast && a.OwnFast == b.OwnFast && a.UltraOK == b.UltraOK && a.Ultra == b.Ultra &&
+		a.Fast == b.Fast && a.OwnFast == b.OwnFast && a.UltraOK == b.UltraOK && a.Ultra == b.Ultra && a.Flat == b.Flat &&
 		a.own == b.own && a.sub == b.sub
 }
 
@@ -108,11 +108,21 @@ var builtOptions stampedLists[Option]
 func buildVia(agent, prefix string) []Option {
 	var out, groups []Option
 	agent, shown := catalogShown(agent)
-	// each provider's models the newest release first, unless the user put
-	// the agent's models in an order of their own (elis_pina on X: a model
-	// added late listed before the newer ones). CatalogFor itself stays in
-	// the catalog's order: what fits an agent's own menu cap comes from it
-	shown = provider.PickOrder(agent, shown)
+	// the preferred providers' models first, then the rest, each by the
+	// model's name (provider.PickerOrder), when the user has preferred
+	// providers; else each provider's models the newest release first,
+	// unless the user put the agent's models in an order of their own
+	// (elis_pina on X: a model added late listed before the newer ones).
+	// CatalogFor itself stays in the catalog's order: what fits an agent's
+	// own menu cap comes from it
+	shown = provider.PickerOrder(agent, shown)
+	// the names the list gives the models, as Provider in model names says:
+	// the model's name with its provider's after it ("Claude Opus 5.5 ·
+	// kaixuan"), so a list sorted by the names tells every model apart
+	labels := provider.LabelsFor(agent, shown)
+	// a list sorted by the models' names has no group headers: every row
+	// says its provider already
+	flat := len(provider.PreferredProviders()) > 0
 	// own: whether a provider is the account the agent is signed in to,
 	// asked once a provider (OwnPaused reads the saved logins); a plugin's
 	// for the agent's own vendor (Grok moved onto its plugin) is when it
@@ -156,7 +166,7 @@ func buildVia(agent, prefix string) []Option {
 	fast, ultra := provider.FastPicks(agent), provider.UltraPicks(agent)
 	set := settings.Shared()   // the prices the user set, read once for the list
 	var tiered map[string]bool // provider.UltraModels, read at the first fast model
-	for _, e := range shown {
+	for i, e := range shown {
 		if e.Group != "" {
 			groups = append(groups, Option{Value: prefix + e.ID, Label: e.Name, Note: "routing group · via magpie",
 				Icon: e.Provider.Icon, Icons: e.Icons, Group: RoutingGroups, Ref: e.ID})
@@ -169,7 +179,7 @@ func buildVia(agent, prefix string) []Option {
 		// the provider's short name when it has one, so the picker groups
 		// its models by it and the note says it short ("Vertex AI")
 		by := e.ProviderName()
-		o := Option{Value: prefix + e.ID, Label: e.Name, Note: note,
+		o := Option{Value: prefix + e.ID, Label: labels[i], Note: note, Flat: flat,
 			Icon: e.Provider.Icon, Group: by, Ref: e.ID, Free: e.Free, Rate: e.Rate, RateWas: e.RateWas, Tag: e.Tag, Context: e.Context, own: own[e.Provider.ID],
 			sub: e.Provider.Account != nil && (e.Provider.Account.Agent != "claude" || agent == "claude")}
 		if !e.Free {

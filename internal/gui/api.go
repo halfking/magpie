@@ -2684,6 +2684,21 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		writeJSON(rw, settingsState())
 	})
+	// the providers whose models the agents' pickers show first, in full,
+	// before the others (settings.PreferredProviders): their ids, in the
+	// order the user listed them
+	mux.HandleFunc("POST /api/settings/preferred-providers", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Providers []string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := provider.SetPreferredProviders(in.Providers); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
 	// takes out of Codex's config the keys it reads before Long
 	// conversations (agent.CodexCompactHeld), on the user's click
 	mux.HandleFunc("POST /api/settings/codex-compact-held/drop", func(rw http.ResponseWriter, r *http.Request) {

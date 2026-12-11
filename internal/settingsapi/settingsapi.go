@@ -471,6 +471,9 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.ProviderLast = cur.ProviderLast // and the provider after the name, the other way
 	in.NamesSettled = cur.NamesSettled // and that the file says which way it went
 	in.AgentSuffix = cur.AgentSuffix   // and each agent's own (agent-suffix)
+	// the providers whose models the pickers show first, set on their own
+	// (preferred-providers)
+	in.PreferredProviders = cur.PreferredProviders
 	in.BareModelIDs = cur.BareModelIDs // set on its own (bare-ids)
 	in.BareModelIDsOnly = cur.BareModelIDsOnly
 	in.BusyLoad = cur.BusyLoad // and so is this (busy-load)

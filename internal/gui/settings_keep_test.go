@@ -197,6 +197,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		ProviderLast:            true,
 		NamesSettled:            true,
 		AgentSuffix:             map[string]string{"pi": "off"},
+		PreferredProviders:      []string{"kaixuan", "local"},
 		BareModelIDs:            true,
 		CodexAgentsV1:           true,
 		CodexTitles:             "off",

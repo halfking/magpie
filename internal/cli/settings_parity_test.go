@@ -351,6 +351,7 @@ var notYet = map[string]string{
 	"POST /api/settings/checkin-at":              S2, // api.go
 	"POST /api/settings/plugin-option":           S2, // api.go
 	"POST /api/settings/port":                    S2, // api.go
+	"POST /api/settings/preferred-providers":     S2, // api.go: the providers whose models the pickers show first, set on their own
 	"POST /api/settings/qoder-checkin":           S2, // api.go
 	"POST /api/settings/quota-left":              S2, // api.go
 	"POST /api/settings/quota-reads":             S2, // api.go

@@ -1151,6 +1151,13 @@ type Settings struct {
 	// PlainNames and PlainOwnNames for that agent alone (KillTry27355 on
 	// X). An agent it doesn't name follows those two (provider.LabelsFor).
 	AgentSuffix map[string]string `json:"agentSuffix,omitempty"`
+	// PreferredProviders are the providers whose models the agents' pickers
+	// show first, in full, before the others: the ones the user reaches
+	// for (this fork's own user, 12-11: kaixuan and local's models first,
+	// so they are found without a hunt through the rest). Their ids, in
+	// the order the user listed them; none for every provider alike
+	// (provider.PreferredFirst).
+	PreferredProviders []string `json:"preferredProviders,omitempty"`
 	// BareModelIDs has the gateway's /v1/models list each model by its id
 	// without the provider as well ("gpt-5.6-sol" beside
 	// "codex/gpt-5.6-sol"), for clients moved from another proxy that ask

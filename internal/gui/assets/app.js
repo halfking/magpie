@@ -3536,11 +3536,15 @@ async function openAgentModels(a, anchor, ev) {
   // don't count, so a group switched on never folds away the one
   // provider's models (shiqi_40904 on Discord); once a way of grouping
   const shut = new Set(), folded = new Set();
+  // the providers the user reaches for first are shown whole: their models
+  // are the ones the pickers put at the top (settings.PreferredProviders)
+  const preferred = new Set((state.settings?.preferredProviders || []).map((x) => String(x).toLowerCase()));
+  const isPreferred = (g) => g.models.some((m) => preferred.has(String(m.id || "").split("/")[0].toLowerCase()));
   const fold = () => {
     if (folded.has(byMaker)) return;
     folded.add(byMaker);
     const n = groups.filter((g) => !g.routes).length;
-    for (const g of groups) if (n > 1 && g.models.length > 8 && !g.models.some((m) => m.inUse)) shut.add(g.name);
+    for (const g of groups) if (n > 1 && g.models.length > 8 && !g.models.some((m) => m.inUse) && !isPreferred(g)) shut.add(g.name);
   };
   fold();
   // with a few providers, a rail of them down the left: one picked shows
@@ -4957,7 +4961,7 @@ function foldSame(items) {
   const same = items.filter((o) => o.same && o.value !== pick.field.value);
   if (!same.length) return items;
   const first = same[0];
-  const row = { fold: true, open: !!pick.unfold, n: same.length, group: first.group, icon: first.icon,
+  const row = { fold: true, open: !!pick.unfold, n: same.length, group: first.group, icon: first.icon, flat: first.flat,
     account: (first.note || "").replace(/ · via magpie$/, "") };
   const out = items.filter((o) => !same.includes(o));
   const own = out.findLastIndex((o) => o.group === first.group);
@@ -5702,7 +5706,9 @@ function renderList() {
   const q = $("#q").value.trim();
   let group = null;
   pick.items.forEach((o, idx) => {
-    const head = o.group && groupHead(o);
+    // a flat row is in a list sorted by the models' names, which says each
+    // model's provider in the row itself: no header for its group
+    const head = o.group && !o.flat && groupHead(o);
     if (!q && head && head.key !== group) list.append(head.li);
     if (!q) group = head ? head.key : o.group ?? group;
     if (o.fold) { list.append(foldRow(o, idx, hasIcons)); return; }
@@ -20143,6 +20149,8 @@ function renderSettings() {
   // Provider before model names, and the line under Provider in model
   // names, drawn by generalmore.js
   modDraw("drawGeneralMore", () => import("./generalmore.js"), () => drawGeneralMore(s, keep));
+  // the providers whose models the agents' pickers show first, in full
+  renderPreferredProviders(s);
   // the display kept on too (#975)
   // its line says what it does, index.html's data-on or data-display;
   // data-en keeps it on a language change
@@ -20365,7 +20373,7 @@ function renderSettings() {
   }
   // gateway mode leaves out what is written into this computer's agents'
   // files, and the alerts its desktop would show
-  for (const r of [$("#plainNamesSegs").parentElement, $("#alertHead"), $("#alertList")]) r.hidden = gatewayMode;
+  for (const r of [$("#plainNamesSegs").parentElement, $("#preferredProvidersRow"), $("#alertHead"), $("#alertList")]) r.hidden = gatewayMode;
   // the parts' tabs, one gone whose rows are all hidden here
   setSetTab(setTab);
 }
@@ -20648,6 +20656,39 @@ function suffixSegs(drawn) {
   seg.dataset.mode = mode;
   seg.drawnAgain = drawn;
   return seg;
+}
+
+// renderPreferredProviders: the Settings row for the providers whose
+// models the agents' model pickers show first, in full, before the others
+// (settings.PreferredProviders): a pick of the user's own providers, several
+// of them, in the order they are picked.
+function renderPreferredProviders(s) {
+  const row = $("#preferredProvidersRow"), pick = $("#preferredProvidersPick");
+  if (!row || !pick) return;
+  const ids = s.preferredProviders || [];
+  const name = (id) => (providers?.providers || []).find((p) => p.id === id)?.name || id;
+  const paint = () => {
+    pick.replaceChildren(el("span", "", !ids.length ? t("None")
+      : ids.length === 1 ? name(ids[0])
+      : t("{n} providers", { n: ids.length })), svg(CHEV, 11, 1.6));
+    pick.title = ids.length ? ids.map(name).join(", ") : t("None");
+    pick.setAttribute("aria-label", t("Preferred providers") + ": " + (ids.length ? ids.map(name).join(", ") : t("None")));
+  };
+  paint();
+  pick.onclick = async (e) => {
+    e.stopPropagation();
+    if (!providers?.providers?.length) {
+      try { providers = await api("providers"); } catch (_) { return; }
+    }
+    const opts = (providers?.providers || []).map((p) => ({ v: p.id, name: p.name, note: "" }));
+    // one that is gone now stays to be unticked
+    for (const id of ids) if (!opts.some((o) => o.v === id)) opts.push({ v: id, name: id, note: "" });
+    openProtoMenu(pick, opts, ids, (picked) => {
+      writingPrefs(api("settings/preferred-providers", { providers: picked }))
+        .then((ns) => { prefs = state.settings = ns; renderSettings(); })
+        .catch(settingsErr);
+    }, "Preferred providers", "", "left", false, "Search providers…");
+  };
 }
 // noNamesSaid: what Provider in model names can't change, said under it:
 // the connected agents whose own lists don't name magpie's models as it
