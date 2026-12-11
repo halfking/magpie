@@ -202,7 +202,14 @@ func CodexDesktopCatalog() (b []byte, ok bool) {
 		if !revoked && len(own) == 0 {
 			return nil, false
 		}
-		b, err := json.MarshalIndent(map[string]any{"models": codexTakeoverTwins(codexMerged(own, true))}, "", " ")
+		merged := codexTakeoverTwins(codexMerged(own, true))
+		// a list with no models in it is one Codex can't start with ("must
+		// contain at least one model", codex 0.175): the file stands as it
+		// was
+		if len(merged) == 0 {
+			return nil, false
+		}
+		b, err := json.MarshalIndent(map[string]any{"models": merged}, "", " ")
 		return b, err == nil
 	}
 	if body == nil {

@@ -251,10 +251,38 @@ func codexEfforts(ms []catalog.Model, model string) []Option {
 // catalogParses is whether b is a model list magpie writes for Codex, the
 // shape Keep reads of the file there.
 func catalogParses(b []byte) bool {
+	_, ok := catalogModels(b)
+	return ok
+}
+
+// catalogModels is how many models the list b holds, and whether it reads
+// as a list at all. A list that doesn't read is one Codex can't load either
+// ("failed to parse model_catalog_json"), so it is no list to Codex as an
+// empty one is not.
+func catalogModels(b []byte) (n int, ok bool) {
 	var v struct {
 		Models []map[string]any `json:"models"`
 	}
-	return json.Unmarshal(b, &v) == nil
+	if json.Unmarshal(b, &v) != nil {
+		return 0, false
+	}
+	return len(v.Models), true
+}
+
+// catalogReady is whether the list at path is one Codex can read: it is
+// there and holds at least one model. Codex loads no config at all with a
+// list that is gone ("No such file or directory"), with one that doesn't
+// read ("failed to parse model_catalog_json") or with one that holds no
+// models ("model_catalog_json path ... must contain at least one model",
+// codex 0.175): a config naming such a list is a config Codex can't start
+// with.
+func catalogReady(path string) bool {
+	b, err := edit.Read(path)
+	if err != nil {
+		return false
+	}
+	n, ok := catalogModels(b)
+	return ok && n > 0
 }
 
 // writeOwnList writes the model list magpie keeps for Codex at path. A file
@@ -263,7 +291,17 @@ func catalogParses(b []byte) bool {
 // end the keys the user added by hand with no copy (#2263's rule for
 // magpie's state files, which this file had missed). An error stops the
 // write.
+//
+// A list with no models in it is not written: Codex refuses to start with
+// one ("must contain at least one model", codex 0.175), and the config
+// naming it would keep it from starting. So a magpie whose catalog is
+// empty for a moment (no provider read yet, a read that failed, another
+// magpie running beside this one with none of its own) leaves the list
+// Codex has, and the key naming it goes (unnameList).
 func writeOwnList(path string, b []byte) error {
+	if n, ok := catalogModels(b); ok && n == 0 {
+		return nil
+	}
 	if err := lastgood.KeepUnparsed(path, catalogParses); err != nil {
 		return err
 	}
@@ -339,11 +377,17 @@ func codexIn(at place) *Agent {
 		_, err := os.Stat(catalogPath)
 		return errors.Is(err, fs.ErrNotExist)
 	}
-	// unnameGoneList takes model_catalog_json out of the config where it
-	// names magpie's list and the list is gone, so Codex can load its
-	// config again
-	unnameGoneList := func() error {
-		if !ownCatalog(get("model_catalog_json")) || !listGone() {
+	// unnameList takes model_catalog_json out of the config where it names
+	// magpie's list and the list is one Codex can't start with: gone ("No
+	// such file or directory"), one that doesn't read ("failed to parse
+	// model_catalog_json") or one with no models in it ("must contain at
+	// least one model", codex 0.175). Codex loads no config at all with
+	// any of them, so the key goes and Codex reads its own catalog.
+	unnameList := func() error {
+		if !ownCatalog(get("model_catalog_json")) {
+			return nil
+		}
+		if catalogReady(catalogPath) {
 			return nil
 		}
 		return edit.DelTOMLTop(path, "model_catalog_json")
@@ -373,7 +417,7 @@ func codexIn(at place) *Agent {
 	// the file went whatever the provider: one moved off magpie by the app,
 	// another tool or a hand edit left the key naming a removed file.
 	dropList := func() {
-		defer unnameGoneList()
+		defer unnameList()
 		cur, err := edit.Read(catalogPath)
 		if err != nil {
 			return
@@ -544,6 +588,12 @@ func codexIn(at place) *Agent {
 			}
 			return nil
 		}
+		// a list with no models in it is not written: Codex refuses to
+		// start with one ("must contain at least one model"), so the list
+		// Codex has stands
+		if n, ok := catalogModels(b); ok && n == 0 {
+			return nil
+		}
 		// relisted: a named file now lists other models (a provider added
 		// or removed in magpie, a model the backend lists now), or its
 		// models in another order (a provider or a model dragged), which
@@ -596,7 +646,16 @@ func codexIn(at place) *Agent {
 		case asProvider() && ownCatalog(get("model_catalog_json")):
 			b := ownList()
 			if cur, _ := edit.Read(catalogPath); string(cur) != string(b) {
-				return writeOwnList(catalogPath, b)
+				if err := writeOwnList(catalogPath, b); err != nil {
+					return err
+				}
+			}
+			// a list Codex can't start with is not left named: one with
+			// no models in it (a magpie with no catalog of its own, a
+			// read that failed) stops Codex as much as a missing one
+			// does
+			if err := unnameList(); err != nil {
+				return err
 			}
 		case viaBase():
 			if err := codexStaleCache(filepath.Join(dir, "models_cache.json"), provider.CodexListTag()); err != nil {
@@ -2011,13 +2070,23 @@ func codexIn(at place) *Agent {
 			// which refuses it (#259). A base URL of the user's own stays.
 			kv := []edit.KV{
 				{Path: "model_provider", Value: magpieID},
-				{Path: "model_catalog_json", Value: catalogRef},
-				{Path: "model", Value: v},
 			}
+			// the list Codex reads is named only when there is one it can
+			// read: a list with no models in it stops Codex from starting
+			// at all ("must contain at least one model"), and a key left
+			// naming it keeps it from starting
+			if catalogReady(catalogPath) {
+				kv = append(kv, edit.KV{Path: "model_catalog_json", Value: catalogRef})
+			}
+			kv = append(kv, edit.KV{Path: "model", Value: v})
 			if u := get("openai_base_url"); u == "" || viaBase() {
 				kv = append(kv, edit.KV{Path: "openai_base_url", Value: at.codexURL()})
 			}
 			if err := edit.SetTOMLTop(path, kv...); err != nil {
+				return err
+			}
+			// a list magpie couldn't fill leaves no key naming it
+			if err := unnameList(); err != nil {
 				return err
 			}
 			if err := takeTables(); err != nil {
@@ -2268,7 +2337,13 @@ func codexIn(at place) *Agent {
 					if err := writeOwnList(catalogPath, ownList()); err != nil {
 						return err
 					}
-				} else if err := unnameGoneList(); err != nil {
+				}
+				// a list Codex can't start with is not left named: one
+				// with no models in it (a magpie with no catalog of its
+				// own, a read that failed) stops Codex as much as a
+				// missing one does, so the key goes and Codex reads its
+				// own catalog
+				if err := unnameList(); err != nil {
 					return err
 				}
 			}
@@ -2410,6 +2485,13 @@ func codexIn(at place) *Agent {
 						return err
 					}
 				}
+				// a list Codex can't start with is not left named: one
+				// with no models in it (a magpie with no catalog of its
+				// own, a read that failed) stops Codex as much as a
+				// missing one does
+				if err := unnameList(); err != nil {
+					return err
+				}
 			case failingOver():
 				// the list the gateway hands a Codex there for failover
 				// alone: its own models, without magpie's (#1385)
@@ -2469,6 +2551,9 @@ func codexIn(at place) *Agent {
 				}
 				if _, err := os.Stat(catalogPath); err != nil {
 					return "magpie's model list for Codex (" + catalogPath + ") is gone"
+				}
+				if !catalogReady(catalogPath) {
+					return "magpie's model list for Codex (" + catalogPath + ") holds no models, so Codex can't start with it"
 				}
 			case viaBase():
 				if u := get("openai_base_url"); strings.TrimSuffix(u, "/") != at.codexURL() {

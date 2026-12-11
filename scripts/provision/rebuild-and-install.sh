@@ -55,7 +55,49 @@ fi
 
 say "smoke-test the new binary on a spare port"
 SMOKE_DIR="$(mktemp -d)"
-XDG_CONFIG_HOME="$SMOKE_DIR/config" XDG_CACHE_HOME="$SMOKE_DIR/cache" \
+# The smoke run gets a home and a folder of its own for every agent it
+# would otherwise wire: magpie's own files live under the XDG folders, but
+# the agents' files are the user's (~/.codex, ~/.claude, ~/.pi, …) and a
+# magpie running beside the real one writes them. A smoke run with no
+# providers of its own wrote an empty model list over the user's Codex
+# list, and Codex then refused to start at all ("model_catalog_json path
+# ... must contain at least one model", codex 0.175).
+#
+# The home is the smoke folder's, so an agent magpie doesn't have a
+# variable for lands there too, and the variables the user's shell may
+# have set point there as well.
+SMOKE_HOME="$SMOKE_DIR/home"
+mkdir -p "$SMOKE_HOME"
+# the user's Codex list, to see the smoke run left it alone
+CODEX_LIST="$HOME/.codex/magpie-models.json"
+models_before=0
+if [ -f "$CODEX_LIST" ]; then
+  models_before=$(grep -c '"slug"' "$CODEX_LIST" 2>/dev/null || true)
+  models_before=${models_before:-0}
+fi
+env \
+  HOME="$SMOKE_HOME" \
+  XDG_CONFIG_HOME="$SMOKE_DIR/config" \
+  XDG_CACHE_HOME="$SMOKE_DIR/cache" \
+  XDG_DATA_HOME="$SMOKE_DIR/data" \
+  XDG_STATE_HOME="$SMOKE_DIR/state" \
+  CODEX_HOME="$SMOKE_HOME/.codex" \
+  CLAUDE_CONFIG_DIR="$SMOKE_HOME/.claude" \
+  GEMINI_CLI_HOME="$SMOKE_HOME/.gemini" \
+  PI_CODING_AGENT_DIR="$SMOKE_HOME/.pi" \
+  OPENCODE_CONFIG_DIR="$SMOKE_HOME/.config/opencode" \
+  QODER_CONFIG_DIR="$SMOKE_HOME/.qoder" \
+  QODERCN_CONFIG_DIR="$SMOKE_HOME/.qodercn" \
+  CURSOR_CONFIG_DIR="$SMOKE_HOME/.cursor" \
+  GROK_HOME="$SMOKE_HOME/.grok" \
+  KIGI_SHARE_DIR="$SMOKE_HOME/.kigi" \
+  QWEN_HOME="$SMOKE_HOME/.qwen" \
+  DSH_HOME="$SMOKE_HOME/.dsh" \
+  HANA_HOME="$SMOKE_HOME/.hanako" \
+  MIMOCODE_HOME="$SMOKE_HOME/.mimocode" \
+  MINIMAX_DATA_DIR="$SMOKE_HOME/.minimax" \
+  MAVIS_DATA_DIR="$SMOKE_HOME/.mavis" \
+  OPENCLAW_HOME="$SMOKE_HOME/.openclaw" \
   MAGPIE_ADDR=127.0.0.1:3499 "$APP_SRC/Contents/MacOS/magpie" serve \
   > "$SMOKE_DIR/log" 2>&1 &
 SMOKE_PID=$!
@@ -64,7 +106,9 @@ cleanup() {
   wait "$SMOKE_PID" 2>/dev/null || true
   rm -rf "$SMOKE_DIR"
 }
-trap cleanup EXIT
+# on a signal as well as on the way out: a smoke run left running writes
+# the user's agents' files for as long as it lives
+trap cleanup EXIT INT TERM HUP
 
 for _ in $(seq 1 30); do
   if curl -fsS -m 3 -o /dev/null http://127.0.0.1:3499/ 2>/dev/null; then break; fi
@@ -82,7 +126,18 @@ curl -fsS -m 5 -o /dev/null http://127.0.0.1:3499/ || {
 }
 echo "the new binary serves on :3499"
 cleanup
-trap - EXIT
+trap - EXIT INT TERM HUP
+
+# the smoke run must leave the user's Codex list alone: an empty one is one
+# Codex can't start with ("must contain at least one model", codex 0.175)
+if [ -f "$CODEX_LIST" ]; then
+  models_after=$(grep -c '"slug"' "$CODEX_LIST" 2>/dev/null || true)
+  models_after=${models_after:-0}
+  if [ "$models_before" -gt 0 ] && [ "$models_after" -eq 0 ]; then
+    echo "the smoke run emptied the user's Codex model list ($CODEX_LIST): Codex can't start with it" >&2
+    exit 1
+  fi
+fi
 
 say "quit the running magpie (it holds the old binary)"
 osascript -e 'tell application id "com.yetone.magpie" to quit' 2>/dev/null || true

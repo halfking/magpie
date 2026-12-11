@@ -174,6 +174,36 @@ func codexProfileIn(at place) *Agent {
 		}
 	}
 	wired := func() bool { return get("model_provider") == magpieID && isMagpie(get("model")) }
+	// ownCatalog is whether c names magpie's list, by any spelling: the
+	// name beside the profile, or its path (an older magpie's, or the
+	// user's own hand edit)
+	ownCatalog := func(c string) bool {
+		if c == "" {
+			return false
+		}
+		if c == catalogRef {
+			return true
+		}
+		if !filepath.IsAbs(c) {
+			c = filepath.Join(dir, c)
+		}
+		return filepath.Clean(c) == filepath.Clean(catalogPath)
+	}
+	// unnameList takes model_catalog_json out of the profile where it names
+	// magpie's list and the list is one Codex can't start with: gone ("No
+	// such file or directory"), one that doesn't read ("failed to parse
+	// model_catalog_json") or one with no models in it ("must contain at
+	// least one model", codex 0.175). Codex loads no config at all with any
+	// of them.
+	unnameList := func() error {
+		if !ownCatalog(get("model_catalog_json")) {
+			return nil
+		}
+		if catalogReady(catalogPath) {
+			return nil
+		}
+		return edit.DelTOMLTop(path, "model_catalog_json")
+	}
 	// put writes the profile as it should be, touching nothing else
 	put := func(model string) error {
 		if err := edit.SetTOMLTable(path, table, codexProviderTable(at.v1(), codexKeptToken(path, table, at.gwKey()))...); err != nil {
@@ -182,11 +212,25 @@ func codexProfileIn(at place) *Agent {
 		if err := writeOwnList(catalogPath, ownList()); err != nil {
 			return err
 		}
-		return edit.SetTOMLTop(path,
-			edit.KV{Path: "model_provider", Value: magpieID},
-			edit.KV{Path: "model_catalog_json", Value: catalogRef},
-			edit.KV{Path: "model", Value: model},
-		)
+		kv := []edit.KV{
+			{Path: "model_provider", Value: magpieID},
+		}
+		// the list Codex reads is named only when there is one it can
+		// read: a list with no models in it stops Codex from starting at
+		// all ("must contain at least one model"), and a key left naming
+		// it keeps it from starting
+		if catalogReady(catalogPath) {
+			kv = append(kv, edit.KV{Path: "model_catalog_json", Value: catalogRef})
+		}
+		kv = append(kv, edit.KV{Path: "model", Value: model})
+		if err := edit.SetTOMLTop(path, kv...); err != nil {
+			return err
+		}
+		// a list magpie couldn't fill leaves no key naming it
+		if !catalogReady(catalogPath) && ownCatalog(get("model_catalog_json")) {
+			return edit.DelTOMLTop(path, "model_catalog_json")
+		}
+		return nil
 	}
 	// drop removes magpie's profile and its list: these two files only
 	drop := func() error {
@@ -208,11 +252,17 @@ func codexProfileIn(at place) *Agent {
 				// magpie serves now (the provider of the model it was set
 				// to was deleted): the list is still magpie's, and Codex
 				// would keep offering the models it had (JNDliuliuM on X)
-				if get("model_provider") == magpieID && get("model_catalog_json") == catalogRef {
+				if get("model_provider") == magpieID && ownCatalog(get("model_catalog_json")) {
 					if cur, err := edit.Read(catalogPath); err == nil {
 						if b := ownList(); string(b) != string(cur) {
-							return writeOwnList(catalogPath, b)
+							if err := writeOwnList(catalogPath, b); err != nil {
+								return err
+							}
 						}
+					}
+					// a list Codex can't start with is not left named
+					if err := unnameList(); err != nil {
+						return err
 					}
 				}
 				return nil
@@ -226,9 +276,12 @@ func codexProfileIn(at place) *Agent {
 				return put(get("model"))
 			}
 			if b := ownList(); string(b) != string(fileBytes(catalogPath)) {
-				return writeOwnList(catalogPath, b)
+				if err := writeOwnList(catalogPath, b); err != nil {
+					return err
+				}
 			}
-			return nil
+			// a list Codex can't start with is not left named
+			return unnameList()
 		},
 		Check: func() string {
 			if !wired() {
