@@ -1,6 +1,8 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
 // The "Provider in model names" setting (#335: 希望 Codex 模型列表里的显示名可以
-// 不带 · routing group / · 提供商 后缀): on by default; Off posts
+// 不带 · routing group / · 提供商 后缀): this fork's default is the provider
+// before the name (provider.SuffixFirst), which this row doesn't offer, so
+// none of its three is lit; Off posts
 // settings/plain-names on its own (so the agents' lists are written again)
 // with mode off and lights Off, On posts it back, and neither click scrolls
 // the Settings page. English and Chinese, Chromium and WebKit; no backend, the API is faked here.
@@ -92,7 +94,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal((await row.locator(".name").textContent()).trim(), want[lang].name);
       assert.equal(await row.locator(".sub").count(), 0, "the name says enough (1ooogle on X)");
       assert.deepEqual((await segs.allTextContents()).map((s) => s.trim()), [want[lang].off, want[lang].own, want[lang].on]);
-      assert.equal(await segs.nth(2).evaluate((b) => b.classList.contains("on")), true, "on by default");
+      // none of the three is lit: the provider is before the name
+      // (provider.SuffixFirst, this fork's default; docs/fork.md)
+      assert.equal(await segs.evaluateAll((os) => os.filter((o) => o.classList.contains("on")).length), 0, "none of the three is lit by default");
 
       // scrolled by a wheel till the row is mid-view (a real wheel, so the
       // reader's-scroll guard lets it stick), Off moves nothing and is

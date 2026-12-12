@@ -2,8 +2,9 @@
 // #868 (模型名称太长了…路由组的名称也很长。会看不到后面代表什么): an agent's
 // narrow model menu cut "Long name · routing group" short, and the setting
 // that drops the suffix (Settings › Provider in model names, #335) wasn't
-// found. Model settings says what the agents' lists will show ("My Sol ·
-// Relay") and where the setting is. Its three choices were in there too, and
+// found. Model settings says what the agents' lists will show ("Relay ·
+// My Sol", the provider before the name as this fork has it) and where the
+// setting is. Its three choices were in there too, and
 // read as this provider's own (joe on Discord), so the editor now says it is
 // one setting for every provider and opens Settings at it. For the routing groups it is one setting for them
 // all, so it sits over the groups on Routing, not in one group's editor (PAMI
@@ -106,7 +107,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // no choices in one provider's editor: it says the setting is every
       // provider's, and where it is
       assert.equal(await sfx.locator(".segs").count(), 0, "the provider's editor has the setting for every provider");
-      assert.equal(await sfx.locator(".hint").textContent(), w.shows("My Sol · Relay"));
+      assert.equal(await sfx.locator(".hint").textContent(), w.shows("Relay · My Sol"));
       assert.equal(await sfx.locator(".where").textContent(), w.global);
       assert.equal(await sfx.evaluate((e) => getComputedStyle(e).borderLeftWidth), "0px");
       assert.equal(await page.locator("#view-providers select").count(), 0);

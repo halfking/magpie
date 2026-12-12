@@ -70,7 +70,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       page.on("pageerror", (e) => errors.push(e.message));
       // Provider in model names is Settings' (joe on Discord): the editor
       // says what each saved choice shows, On and then Off
-      for (const [plain, label] of [[false, "DeepSeek Chat · Relay A · Remote magpie"], [true, "DeepSeek Chat"]]) {
+      for (const [plain, label] of [[false, "Remote magpie · DeepSeek Chat · Relay A"], [true, "DeepSeek Chat"]]) {
         await page.unrouteAll({ behavior: "wait" });
         await page.route("**/*", serve(lang, posts, plain));
         await page.goto("http://magpie.test/?view=providers");
@@ -120,11 +120,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await tick.locator("input").isChecked(), false);
         await tick.locator("input").check();
         await names();
-        await says(sfx.locator(".hint"), await tr("Agents’ lists show “{label}”", { label: "DeepSeek Chat · Remote magpie › Relay A" }));
+        await says(sfx.locator(".hint"), await tr("Agents’ lists show “{label}”", { label: "Remote magpie › Relay A · DeepSeek Chat" }));
         await sheetDone(page);
         await tick.locator("input").uncheck();
         await names();
-        await says(sfx.locator(".hint"), await tr("Agents’ lists show “{label}”", { label: plain ? "DeepSeek Chat" : "DeepSeek Chat · Relay A · Remote magpie" }));
+        await says(sfx.locator(".hint"), await tr("Agents’ lists show “{label}”", { label: plain ? "DeepSeek Chat" : "Remote magpie · DeepSeek Chat · Relay A" }));
         await sheetDone(page);
         await tick.locator("input").check();
         const ed = page.locator(".editor").filter({ has: tick });
