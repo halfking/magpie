@@ -63,7 +63,7 @@ func TestRemoteMagpieSystemOne(t *testing.T) {
 	for _, e := range provider.Deciders() {
 		if e.Provider.ID == "office" {
 			got = append(got, e.Model)
-			if e.Model == "judge/custom-image-decision" && e.Name != "custom-image-decision · Judge" {
+			if e.Model == "judge/custom-image-decision" && e.Name != "Judge · custom-image-decision" {
 				t.Errorf("unnamed remote decision in the local picker: %q", e.Name)
 			}
 		}
@@ -171,7 +171,7 @@ func TestRemoteMagpieDecisionListPermissions(t *testing.T) {
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &list) != nil || len(list.Data) != 1 || list.Data[0].ID != "judge/custom-a" || list.Data[0].Kind != "decision" {
 		t.Fatalf("held decision list: %d %s", rec.Code, rec.Body.String())
 	}
-	if list.Data[0].Name != "custom-a" || list.Data[0].Label != "custom-a · judge" {
+	if list.Data[0].Name != "custom-a" || list.Data[0].Label != "judge · custom-a" {
 		t.Errorf("unnamed decision lost its id: %+v", list.Data[0])
 	}
 }

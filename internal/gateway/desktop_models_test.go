@@ -63,11 +63,12 @@ func TestClaudeDesktopPickedModels(t *testing.T) {
 		return out
 	}
 
-	// both DeepSeeks shown: each with its provider's after it; grok-4.6, a
-	// name the user gave that already says its provider's, without it
+	// both DeepSeeks shown: each with its provider's before it (this fork's
+	// order, provider.SuffixFirst); grok-4.6, a name the user gave that
+	// already says its provider's, without it
 	all := list()
-	if all["opencode-go/deepseek-v4.1-flash"].DisplayName != "DeepSeek V4.1 Flash · OpenCode Go" ||
-		all["relay/deepseek-v4.1-flash"].DisplayName != "DeepSeek V4.1 Flash · Relay" || all["grok-2/grok-4.6"].DisplayName != "grok-4.6" {
+	if all["opencode-go/deepseek-v4.1-flash"].DisplayName != "OpenCode Go · DeepSeek V4.1 Flash" ||
+		all["relay/deepseek-v4.1-flash"].DisplayName != "Relay · DeepSeek V4.1 Flash" || all["grok-2/grok-4.6"].DisplayName != "grok-4.6" {
 		t.Fatalf("both shown: %v", all)
 	}
 
@@ -88,8 +89,8 @@ func TestClaudeDesktopPickedModels(t *testing.T) {
 	if want := []string{"fake/m1", "grok-2/grok-4.6", "opencode-go/deepseek-v4.1-flash"}; !slices.Equal(keys(got), want) {
 		t.Fatalf("Desktop lists %v, want %v", keys(got), want)
 	}
-	if n := got["opencode-go/deepseek-v4.1-flash"].DisplayName; n != "DeepSeek V4.1 Flash · OpenCode Go" {
-		t.Fatalf("named %q, want the name with its provider after it", n)
+	if n := got["opencode-go/deepseek-v4.1-flash"].DisplayName; n != "OpenCode Go · DeepSeek V4.1 Flash" {
+		t.Fatalf("named %q, want the name with its provider before it", n)
 	}
 	// another agent's list is its own
 	rec := httptest.NewRecorder()
@@ -299,7 +300,7 @@ func TestDesktopNames(t *testing.T) {
 		{ID: "e/w", Name: "W", Provider: &provider.Provider{ID: "e", Name: "E"}},
 		{ID: "e2/w", Name: "W", Provider: &provider.Provider{ID: "e2", Name: "E"}},
 	}
-	if got, want := desktopNames("claude-desktop", es), []string{"X · A", "x · B", "Y · C", "Z · D (z)", "Z · D (z2)", "W · E (e/w)", "W · E (e2/w)"}; !slices.Equal(got, want) {
+	if got, want := desktopNames("claude-desktop", es), []string{"A · X", "B · x", "C · Y", "D · Z (z)", "D · Z (z2)", "E · W (e/w)", "E · W (e2/w)"}; !slices.Equal(got, want) {
 		t.Fatalf("desktopNames = %q, want %q", got, want)
 	}
 	if err := provider.SetSuffixMode(provider.SuffixOff); err != nil {

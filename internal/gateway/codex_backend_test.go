@@ -982,7 +982,7 @@ func TestCodexModelsNameGroups(t *testing.T) {
 	for _, m := range list.Models {
 		names[m.Slug] = m.Name
 	}
-	if names["group/g"] != "G · routing group" || !strings.HasSuffix(names["fake/m1"], " · Fake") {
+	if names["group/g"] != "Routing group · G" || !strings.HasPrefix(names["fake/m1"], "Fake · ") {
 		t.Fatalf("%v", names)
 	}
 }

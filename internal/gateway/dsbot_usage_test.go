@@ -28,7 +28,7 @@ func TestDsBotDshSemantics(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Data) != 2 || out.Data[0].Name != "m1 · Fake" {
+	if len(out.Data) != 2 || out.Data[0].Name != "Fake · m1" {
 		t.Errorf("DS Bot discovery lost dsh's model labels: %+v", out.Data)
 	}
 	if err := provider.SetDshCompactModel("fake/m2"); err != nil {

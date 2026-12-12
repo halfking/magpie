@@ -58,7 +58,9 @@ func TestModelsListUsersNameAndLevels(t *testing.T) {
 		}
 		got[m.ID] = m.Name + " " + strings.Join(ls, ",")
 	}
-	if got["a/sol"] != "Sol 5 low,high" || got["b/sol"] != "Sol low,medium,high,max" {
+	// the name the user gave the model, with its provider before it (this
+	// fork's order, provider.SuffixFirst), and the levels they kept of it
+	if got["a/sol"] != "A · Sol 5 low,high" || got["b/sol"] != "B · Sol low,medium,high,max" {
 		t.Fatalf("%v\n%s", got, rec.Body.String())
 	}
 }

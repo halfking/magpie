@@ -398,10 +398,14 @@ func TestAntigravityUnleveledAreTheModelsListedOnce(t *testing.T) {
 		}
 		return out
 	}
-	// by the names the app shows, the provider after them or not
+	// by the names the app shows, the provider before them or not: this
+	// fork's order is the provider's first (provider.SuffixFirst), so the
+	// model's own name is after the last " · "
 	plain := func(ns []string) (out []string) {
 		for _, n := range ns {
-			n, _, _ = strings.Cut(n, " · ")
+			if i := strings.LastIndex(n, " · "); i >= 0 {
+				n = n[i+len(" · "):]
+			}
 			out = append(out, n)
 		}
 		return out

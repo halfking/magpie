@@ -85,7 +85,7 @@ func TestClaudeCodeDiscoveryKeepsEveryModel(t *testing.T) {
 	if len(got) != len(want) {
 		t.Fatalf("Claude Code's discovery was shown %v", got)
 	}
-	if d := got[aliasFor("ds/deepseek-v4")]; d != "DeepSeek V4 · DeepSeek" {
+	if d := got[aliasFor("ds/deepseek-v4")]; d != "DeepSeek · DeepSeek V4" {
 		t.Fatalf("its /model names the row by display_name, got %q", d)
 	}
 	for _, c := range []struct {

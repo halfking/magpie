@@ -399,7 +399,7 @@ func TestMagpieAPISkillMatchesTheHandlers(t *testing.T) {
 		if group == nil || group["owned_by"] != "ra" {
 			t.Errorf("a routing group is listed as group/<name>, owned by its first member's provider: %v", group)
 		}
-		if m == nil || m["owned_by"] != "rb" || m["display_name"] != "Model M" || m["reasoning"] != true ||
+		if m == nil || m["owned_by"] != "rb" || m["display_name"] != "RB · Model M" || m["reasoning"] != true ||
 			!reflect.DeepEqual(m["reasoning_levels"], []any{"low", "high"}) || m["context_window"] != float64(200000) || m["max_output_tokens"] != float64(32000) {
 			t.Errorf("rb/m: %v", m)
 		}
