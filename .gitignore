@@ -12,7 +12,9 @@
 /internal/update/launcher-*.com
 __pycache__/
 /internal/gui/assets.zip
+/internal/*/*.json.gz
 /.overlay/
+/.leandeps/
 /internal/conptypair/amd64/
 /internal/conptypair/arm64/
 /.amp/portals/*

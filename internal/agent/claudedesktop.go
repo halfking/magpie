@@ -40,6 +40,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -173,15 +174,20 @@ func claudeDesktop(home string) *Agent {
 		ID: "claude-desktop", Name: "Claude Desktop", Icon: "claude-color", Aliases: []string{"claude-app"},
 		Dir: p.dir, Path: p.config,
 		detect: func() bool {
-			// on Windows Desktop's uninstall leaves %APPDATA%\Claude
-			// behind, its claude_desktop_config.json in it (alien_jambob on
-			// X: Desktop uninstalled and still listed), so there only its
-			// program says it is here; one still on magpie stays listed
-			// too, to be turned off
-			if desktopdir.OS == "windows" {
-				return desktopInstalled(home) || desktopWiredAny(ps)
+			// Desktop's uninstall leaves its folders behind: on Windows
+			// %APPDATA%\Claude with its claude_desktop_config.json
+			// (alien_jambob on X: Desktop uninstalled and still listed),
+			// on a Mac Claude.app dragged to the Trash leaves
+			// ~/Library/Application Support/Claude and Claude-3p (asked on
+			// X). There only its program says it is here, and installed
+			// but never opened it has none of its folders yet; one still
+			// on magpie stays listed too, to be turned off
+			if desktopdir.OS == "windows" || desktopdir.OS == "darwin" {
+				return desktopProgramHere(home) || desktopWiredAny(ps)
 			}
-			// its own data, the folder magpie writes or Claude-3p
+			// Linux has no Desktop of Anthropic's (desktopdir.Isolated),
+			// and a build of someone else's is installed where magpie
+			// doesn't look: its folders tell
 			for _, s := range sets {
 				for _, d := range s.All() {
 					if isDir(d) {
@@ -189,8 +195,7 @@ func claudeDesktop(home string) *Agent {
 					}
 				}
 			}
-			// the isolated Desktop's folder
-			return iso && isDir(ps[0].dir3p)
+			return false
 		},
 		Notice: func() string {
 			if iso {
@@ -242,7 +247,7 @@ func claudeDesktop(home string) *Agent {
 		}, desktopGatewayField(ps, func() error { return desktopApply(home, ps, magpieID) })}, append(desktopTierFields(home, ps), desktopSubagentField(ps), desktopSubagentEffortField(ps))...),
 		// a Desktop already on magpie gets the import and tool search
 		// policies too (desktopSeedImport, desktopSeedToolSearch,
-		// desktopSeedPrefer1M), and a
+		// desktopSeedPrefer1M, Claude Magpie's desktopSeedNoUpdates), and a
 		// profile for magpie's gateway it applies a key the gateway takes
 		// (desktopKeyApplied)
 		Sync: func() error {
@@ -256,6 +261,9 @@ func claudeDesktop(home string) *Agent {
 						errs = append(errs, err)
 					}
 					if err := desktopSeedPrefer1M(p); err != nil {
+						errs = append(errs, err)
+					}
+					if err := desktopSeedNoUpdates(p); err != nil {
 						errs = append(errs, err)
 					}
 					if err := desktopKeyApplied(p); err != nil {
@@ -300,14 +308,53 @@ func desktopInstalled(home string) bool {
 	return false
 }
 
+// desktopProgramHere reports whether Desktop's program is installed: on
+// Windows desktopInstalled, on a Mac desktopMacApp; false elsewhere, where
+// its folders tell.
+func desktopProgramHere(home string) bool {
+	switch desktopdir.OS {
+	case "windows":
+		return desktopInstalled(home)
+	case "darwin":
+		return desktopMacApp(home)
+	}
+	return false
+}
+
+// desktopMacApp reports whether Claude.app is installed on this Mac,
+// opened yet or not: in /Applications or ~/Applications, a folder one
+// level down in them, or wherever Spotlight has Desktop's bundle id
+// (macBundles, as the isolated Desktop finds Claude.app), with that id or
+// an Info.plist that doesn't say. Claude Magpie's copy of it
+// (desktopiso.Copy) is magpie's, not the user's Desktop: it runs only
+// while Claude.app is here. On another system desktopdir.OS says darwin
+// only in a test, and appFolders has no Mac folders there, so home's are
+// looked in as well.
+func desktopMacApp(home string) bool {
+	mine := desktopiso.Path(home) + string(filepath.Separator)
+	bundles := macBundles(claudeDesktopApp)
+	if runtime.GOOS != "darwin" {
+		bundles = append(bundles, inAppFolders(macAppFolders(home), claudeDesktopApp.names...)...)
+	}
+	for _, b := range bundles {
+		if strings.HasPrefix(b, mine) {
+			continue
+		}
+		if info, ok := bundleInfo(b); ok && (!info.hasID || info.id == claudeDesktopApp.id) {
+			return true
+		}
+	}
+	return false
+}
+
 // DesktopApp is Claude Desktop as the library knows it, with its file at
-// path in dir: on Windows listed only while its program is installed
-// (desktopInstalled), as the folder its uninstall leaves behind is no sign
-// of it; elsewhere by that folder, as any agent is.
+// path in dir: on Windows and a Mac listed only while its program is
+// installed (desktopProgramHere), as the folder its uninstall leaves
+// behind is no sign of it; on Linux by that folder, as any agent is.
 func DesktopApp(home, dir, path string) *Agent {
 	a := &Agent{ID: "claude-desktop", Name: "Claude Desktop", Icon: "claude-color", Dir: dir, Path: path}
-	if desktopdir.OS == "windows" {
-		a.detect = func() bool { return desktopInstalled(home) }
+	if desktopdir.OS == "windows" || desktopdir.OS == "darwin" {
+		a.detect = func() bool { return desktopProgramHere(home) }
 	}
 	return a
 }
@@ -671,12 +718,13 @@ const (
 	desktopImport  = "claude-desktop.import"
 	desktopSearch  = "claude-desktop.tool-search"
 	desktopLong    = "claude-desktop.prefer-1m"
+	desktopNoUpd   = "claude-desktop.no-updates"
 	desktopSSH     = "claude-desktop.ssh-hosts"
 	desktopMCP     = "claude-desktop.mcp"
 	desktopMCPSeen = "claude-desktop.mcp-seen"
 )
 
-var desktopStashKeys = []string{desktopStashed, desktopMode, desktopMode3p, desktopApplied, desktopMade, desktopProfile, desktopLocale, desktopImport, desktopSearch, desktopLong, desktopSSH, desktopMCP, desktopMCPSeen, desktopModelsMark, desktopDiscoveryMark}
+var desktopStashKeys = []string{desktopStashed, desktopMode, desktopMode3p, desktopApplied, desktopMade, desktopProfile, desktopLocale, desktopImport, desktopSearch, desktopLong, desktopNoUpd, desktopSSH, desktopMCP, desktopMCPSeen, desktopModelsMark, desktopDiscoveryMark}
 
 // desktopAdoptStash moves the stash a packaged Desktop's folders got
 // before they had keys of their own (when magpie wrote only one set) onto
@@ -761,10 +809,10 @@ func desktopOn(p desktopPaths) error {
 		{Path: "inferenceGatewayAuthScheme", Value: "bearer"},
 	}
 	// policies seeded once: the user may tighten them in Desktop
-	if _, ok := edit.GetJSON(p.prof, "disableDeploymentModeChooser"); !ok {
+	if !edit.HasJSON(p.prof, "disableDeploymentModeChooser") {
 		kvs = append(kvs, edit.KV{Path: "disableDeploymentModeChooser", Value: true})
 	}
-	if _, ok := edit.GetJSON(p.prof, "coworkEgressAllowedHosts"); !ok {
+	if !edit.HasJSON(p.prof, "coworkEgressAllowedHosts") {
 		kvs = append(kvs, edit.KV{Path: "coworkEgressAllowedHosts", Value: []string{"*"}})
 	}
 	if err := edit.SetJSON(p.prof, kvs...); err != nil {
@@ -777,6 +825,9 @@ func desktopOn(p desktopPaths) error {
 		return err
 	}
 	if err := desktopSeedPrefer1M(p); err != nil {
+		return err
+	}
+	if err := desktopSeedNoUpdates(p); err != nil {
 		return err
 	}
 	// pointed at an address of this computer's for SSH remote sessions,
@@ -898,6 +949,34 @@ func desktopSeedPrefer1M(p desktopPaths) error {
 	return desktopSeedOnce(p, desktopLong, "modelPrefer1mContext", true)
 }
 
+// desktopSeedNoUpdates turns Desktop's own updater off (disableAutoUpdates,
+// "Block auto-updates", 3p and 1p) in Claude Magpie's profile, the
+// isolated set's alone (Armitage on Discord: after a while Claude Magpie
+// quit, started again and showed Desktop's "Get Started"). Claude Magpie
+// runs Desktop from its copy of Claude.app with --user-data-dir set
+// (desktopiso.Script), and that copy's updater downloads an update and
+// installs it unasked: when the app is left idle (its "stealth relaunch")
+// or 72 hours on (autoUpdaterEnforcementHours), through Squirrel's
+// quitAndInstall (Hin and gA in Desktop 2.7032's app.asar). Squirrel's
+// ShipIt opens the updated bundle again with no arguments, so Desktop came
+// back on its default userData, ~/Library/Application Support/Claude,
+// the user's own Desktop's, signed in to nothing for one who uses only
+// Claude Magpie. With the policy in place at start the updater never
+// starts. The twin keeps up with Claude.app all the same: its script
+// clones Claude.app again whenever Claude.app's Info.plist differs from the
+// copy's, as it did after the copy updated itself (and went back to
+// Claude.app's version then). The user's own Desktop runs from Claude.app
+// on its default userData, where a relaunch with no arguments is right, so
+// its profile gets nothing. Seeded once, as toolSearchEnabled is: the
+// user's own value, false too, or their taking it away since, stays
+// theirs.
+func desktopSeedNoUpdates(p desktopPaths) error {
+	if p.key != desktopIsolatedKey {
+		return nil
+	}
+	return desktopSeedOnce(p, desktopNoUpd, "disableAutoUpdates", true)
+}
+
 // desktopSeedOnce writes key in magpie's profile once, where the profile
 // has none, and marks it in the stash under mark: once marked it is never
 // written again, so the user's own value, or their taking it away, holds.
@@ -908,7 +987,7 @@ func desktopSeedOnce(p desktopPaths, mark, key string, value any) error {
 	if desktopObject(p.prof) != nil {
 		return nil
 	}
-	if _, ok := edit.GetJSON(p.prof, key); !ok {
+	if !edit.HasJSON(p.prof, key) {
 		if err := edit.SetJSON(p.prof, edit.KV{Path: key, Value: value}); err != nil {
 			return err
 		}
@@ -948,7 +1027,7 @@ func desktopCarryMCP(p desktopPaths) error {
 	if p.mcpFrom == p.config3p || len(own) == 0 || desktopObject(p.config3p) != nil {
 		return nil
 	}
-	if _, has := edit.GetJSONRaw(p.config3p, "mcpServers"); has && desktopServers(p.config3p) == nil {
+	if edit.HasJSON(p.config3p, "mcpServers") && desktopServers(p.config3p) == nil {
 		return nil // not an object: Desktop's, or the user's, left alone
 	}
 	have := desktopServers(p.config3p)
@@ -1060,7 +1139,7 @@ func desktopCarryLocale(p desktopPaths) {
 	if desktopObject(p.app3p) != nil {
 		return
 	}
-	if _, has := edit.GetJSON(p.app3p, "locale"); has {
+	if edit.HasJSON(p.app3p, "locale") {
 		return
 	}
 	if err := os.MkdirAll(p.dir3p, 0o755); err != nil {

@@ -53,6 +53,21 @@ import (
 // (-ldflags "-X main.version=…") and handed over by Main.
 var version = "dev"
 
+// mainUsage is usage as this build has it: magpie drive's line only in a
+// build with a Google client (davsync.GDriveAvailable).
+func mainUsage() string {
+	if davsync.GDriveAvailable() {
+		return usage
+	}
+	var keep []string
+	for _, l := range strings.SplitAfter(usage, "\n") {
+		if !strings.HasPrefix(l, "  magpie drive ") {
+			keep = append(keep, l)
+		}
+	}
+	return strings.Join(keep, "")
+}
+
 const usage = `magpie — one place to pick every agent's model
 
   magpie                          open the app: a window plus a menu bar icon
@@ -75,6 +90,8 @@ const usage = `magpie — one place to pick every agent's model
   magpie <agent> disconnect       take magpie out and restore the agent's previous settings
   magpie <agent> default          disconnect if connected, otherwise reset its model
   magpie <agent> <field> default  that field back to the agent's own default
+  magpie <agent> fast <provider/model> [on|off|ultra]
+                                  send its requests for that model in the vendor's fast mode (ultra: Ultrafast), as the bolt in its model list does
   magpie <command> --help         what a command or an agent takes; -h or --help anywhere does nothing else
 
   magpie save <name>              snapshot every agent's settings as a profile
@@ -87,6 +104,7 @@ const usage = `magpie — one place to pick every agent's model
   magpie restore [--no-agents] [--no-library] <file> put a backup in on this machine; its usage history is merged with the one here
                                                      --no-usage on either: the usage history left out
                                                      --sign-ins on backup: the subscriptions' and plugins' sign-ins too, sealed (off unless given); --no-sign-ins on restore leaves them out
+                                                     --move-sign-ins on backup: the sign-ins that work on one computer at a time move into the file too; this computer stops using them
                                                      --agent-settings on backup: Claude Code's, Codex's and Pi's own settings, without magpie's keys or any secret (off unless given); --no-agent-settings on restore leaves them out
   magpie uninstall [--yes]                           disconnect every agent, putting back what each had, then remove magpie's service and files
                                                      --keep-data: all but deleting magpie's settings, providers and usage
@@ -95,6 +113,7 @@ const usage = `magpie — one place to pick every agent's model
   magpie s3 [on s3://<bucket>[/<prefix>]|set k=v…|now|off]   the same through an S3-compatible bucket: AWS, R2, B2, MinIO… (magpie s3 help)
   magpie github [on github://<owner>/<repo>[/<folder>]|set k=v…|now|off]   the same in an encrypted GitHub repository (magpie github help)
   magpie azure [on https://<account>.blob.core.windows.net/<container>|set k=v…|now|off]   the same in an Azure Blob Storage container (magpie azure help)
+  magpie drive [on [folder=…]|set k=v…|now|off]      the same in Google Drive, signed in with Google (magpie drive help)
 
   magpie library [sync|instructions|mcp|skill]   the instructions, MCP servers and skills written into every agent (magpie library help)
   magpie artifacts [open <id>|delete <id>] [--json]   the pages agents published through Magpie Artifacts, as Work › Artifacts lists them
@@ -135,6 +154,8 @@ const usage = `magpie — one place to pick every agent's model
   magpie accounts switch-only claude [on|off]  only switch Claude Code's own sign-in to an account with room; magpie serves no requests on the Claude accounts
   magpie accounts switch-only agy-cli [on|off] picking an Antigravity CLI account signs agy and the Antigravity app in to it; magpie serves no requests on them
   magpie accounts auto-switch agy-cli [on|off] with switch-only on, sign agy in to the next account with room when the one it is on runs low (off by default)
+  magpie accounts auto-switch <codex|claude> [on|off]  with switch-only on, sign the agent in to the next account with room when the one it is on runs low (on till turned off)
+  magpie accounts apart claude [on|off]        keep every Claude account in magpie's own folders; Claude Code's sign-in here is never read or switched
   magpie accounts signin <workbuddy|workbuddy-ai> [switch|forget <name>]   the accounts the WorkBuddy app has been signed in to; switch signs the app in to one again, with no request through magpie
   magpie claude-code [install [--yes]|remove]   the Claude Code a Claude subscription runs; install downloads Anthropic's own build, checked against its manifest, for a server or container without one
   magpie plugin [add <package>|rm|update|on|off|login <provider>|logout <provider>]
@@ -288,7 +309,7 @@ func Main(v string) {
 				fmt.Println("magpie", version)
 				return
 			case "-h", "--help", "help":
-				fmt.Print(usage)
+				fmt.Print(mainUsage())
 				return
 			case "licenses":
 				fmt.Print(notices.Text)
@@ -401,6 +422,12 @@ var startUp = func() {
 	if err := provider.HealRenamed(); err != nil {
 		fmt.Fprintf(os.Stderr, "magpie: renamed providers: %v\n", err)
 	}
+	// Settings' search fetch, which turned DeepSeek's native web tools on
+	// before they had a switch of their own, turns that switch on once
+	// (#9689)
+	if _, err := provider.CarryNativeFetch(); err != nil {
+		fmt.Fprintf(os.Stderr, "magpie: DeepSeek web fetch: %v\n", err)
+	}
 	// the providers and settings read once for every agent's fields, which
 	// the moves below look at (a write among them reads them again)
 	release := provider.Hold()
@@ -479,7 +506,7 @@ func run(args []string) error {
 			fmt.Println("magpie", version)
 			return nil
 		case "help":
-			fmt.Print(usage)
+			fmt.Print(mainUsage())
 			return nil
 		case "licenses":
 			fmt.Print(notices.Text)
@@ -566,6 +593,9 @@ func run(args []string) error {
 			if len(args) > 1 && args[1] == "settings" {
 				return browsermcp.RunSettings(args[2:])
 			}
+			if len(args) > 1 && args[1] == "mailbox" {
+				return browsermcp.RunMailbox(args[2:])
+			}
 			return imagemcp.Run(args[1:])
 		case "fast-tools": // what Antigravity's fast-tools plugin starts: its MCP server and SessionStart hook
 			return fasttools.Run(args[1:])
@@ -577,6 +607,8 @@ func run(args []string) error {
 			// left them behind
 			leaveSignals()
 			return claudetui.Run(args[1:])
+		case claudetui.StatusCommand: // internal: the status line of the bridge's Claude Code
+			return claudetui.RunStatus(args[1:])
 		case "statusline":
 			return statuslineCmd(args)
 		case "tools":
@@ -744,7 +776,7 @@ func run(args []string) error {
 	case "daemon":
 		return daemonCmd(args[1:])
 	case "-h", "--help", "help":
-		fmt.Print(usage)
+		fmt.Print(mainUsage())
 		return nil
 	case "ls", "list":
 		// in the order the app lists them; those hidden there come last, dimmed
@@ -835,6 +867,8 @@ func run(args []string) error {
 		return githubCmd(args[1:])
 	case "azure":
 		return azureCmd(args[1:])
+	case "drive", "gdrive":
+		return driveCmd(args[1:])
 	case "claude-code":
 		return claudeCodeCmd(args[1:])
 	case "settings":
@@ -857,6 +891,9 @@ func run(args []string) error {
 	// (`magpie snow --verbose` would take magpie out of Snow, #1457)
 	if f := flagArg(args[1:]); f != "" {
 		return fmt.Errorf("unknown flag %s: nothing was changed\n\n%s", f, strings.TrimRight(agentHelp(a), "\n"))
+	}
+	if agentFastForm(a, args[1:]) {
+		return agentFast(a, args[2:])
 	}
 	if explicitDisconnect {
 		if len(a.Fields) == 0 && a.Import != nil {

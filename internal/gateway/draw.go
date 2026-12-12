@@ -378,10 +378,9 @@ func DrawersOf(p provider.Provider, avail func() []catalog.Model) []catalog.Mode
 	if drawsCopilot(p) {
 		// the image models the account's /models lists (Copilot CLI's GPT
 		// Image 2.5 Flare), drawn at its /images API
-		var out []catalog.Model
-		for _, m := range catalog.LiveDrawers(p.ID) {
-			m.Provider = p.ID
-			out = append(out, m)
+		out := catalog.LiveDrawers(p.ID)
+		for i := range out {
+			out[i].Provider = p.ID
 		}
 		return out
 	}
@@ -456,7 +455,9 @@ func drawersOf(p provider.Provider) []catalog.Model {
 			}
 		}
 	}
-	for _, m := range catalog.LiveDrawers(p.ID) {
+	live := catalog.LiveDrawersShared(p.ID)
+	out = slices.Grow(out, len(live))
+	for _, m := range live {
 		if !have[m.ID] {
 			have[m.ID] = true
 			m.Provider = p.ID
@@ -1311,7 +1312,7 @@ func pluginImagesOnly(p provider.Provider, model string) bool {
 // its chat image models (Nano Banana, GPT-5 Image) answer in chat.
 func answersInImages(p provider.Provider, model string) bool {
 	// a drawing request's look, once, through the image models alone
-	for _, m := range catalog.LiveDrawers(p.ID) {
+	for _, m := range catalog.LiveDrawersShared(p.ID) {
 		if m.ID == model && slices.Contains(m.OutputModalities, "image") && !slices.Contains(m.OutputModalities, "text") {
 			return true
 		}
@@ -1455,6 +1456,9 @@ func restDrawer(c candidate, code int, msg string) {
 		// a ChatGPT image refusal whose body names no reset: its window's,
 		// as the reply's headers told it, not quotaRest's guess
 		d, r.By = min(heard.Resets.Sub(now), longestQuota), "resets"
+	}
+	if most := c.p.LimitRestMost(); most > 0 {
+		d = min(d, most) // the most the user set a limit rests it (#1421)
 	}
 	r.Until = onWall(now.Add(d))
 	restingUntil.Lock()

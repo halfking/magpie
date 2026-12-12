@@ -39,13 +39,13 @@ var Keys = []string{
 	// network
 	"proxy", "pluginProxy", "updateProxy", "updateSource",
 	// privacy
-	"redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape",
-	"hideRequestText", "noStats", "noUsageStats", "otel", "gatewayKeepDays", "gatewayKeepMB",
+	"redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape", "redactImagesOff", "redactImagesStrict",
+	"hideRequestText", "showRequestText", "noStats", "noUsageStats", "otel", "gatewayKeepDays", "gatewayKeepMB",
 	// warm-ups and check-ins
 	"codexWarmup", "claudeWarmup", "codexWarmAt", "claudeWarmAt", "codexWarmAts", "claudeWarmAts",
 	"workbuddyCheckin", "traeCheckin", "minimaxCheckin", "qoderCheckin", "checkinAt",
 	// models: replies, vision, images, search
-	"replyModel", "conciseOutput", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap",
+	"replyModel", "conciseOutput", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap", "keepHeldAfter",
 	"vision", "visionEffort", "imageGen", "videoGen", "speechToText", "textToSpeech", "imageTimeout", "imageResolution", "classifyTimeout", "translate", "groupDraft",
 	// what every routing group does that says nothing of its own, and
 	// where every provider's requests go on to after its own fallbacks
@@ -195,6 +195,10 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["retryAfterCap"]; !sent {
 		in.RetryAfterCap = cur.RetryAfterCap
 	}
+	// nor how long a held stream waits before its 200 (#1421)
+	if _, sent := fields["keepHeldAfter"]; !sent {
+		in.KeepHeldAfter = cur.KeepHeldAfter
+	}
 	// nor whether updates download by themselves (#2296)
 	if _, sent := fields["noAutoDownload"]; !sent {
 		in.NoAutoDownload = cur.NoAutoDownload
@@ -228,9 +232,20 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["hideRequestText"]; !sent {
 		in.HideRequestText = cur.HideRequestText
 	}
+	// and whether the user turned it on themselves
+	if _, sent := fields["showRequestText"]; !sent {
+		in.ShowRequestText = cur.ShowRequestText
+	}
 	// nor whether a key goes as a made-up one of its form
 	if _, sent := fields["redactShape"]; !sent {
 		in.RedactShape = cur.RedactShape
+	}
+	// nor what is done with the text in images
+	if _, sent := fields["redactImagesOff"]; !sent {
+		in.RedactImagesOff = cur.RedactImagesOff
+	}
+	if _, sent := fields["redactImagesStrict"]; !sent {
+		in.RedactImagesStrict = cur.RedactImagesStrict
 	}
 	// nor how long an image is given to be drawn
 	// nor the video model, picked in its own row
@@ -439,6 +454,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// used or left is the Usage page's toggle as much as Settings', set on its own
 	in.QuotaLeft = cur.QuotaLeft
 	in.QuotaReads = cur.QuotaReads               // set on its own (quota-reads)
+	in.QuotaEvery = cur.QuotaEvery               // set on its own (quota-every)
 	in.SearchAll = cur.SearchAll                 // set on its own (search-all)
 	in.SearchFetch = cur.SearchFetch             // and this (search-fetch)
 	in.SearchCount = cur.SearchCount             // and so is this (search-count)
@@ -464,6 +480,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.UsageCleared = cur.UsageCleared
 	// and the clients it counts as agents, set there too (#1958)
 	in.ClientAgents = cur.ClientAgents
+	// and the names and icons given to clients on the Requests page
+	in.ClientLooks = cur.ClientLooks
 	// and the providers its Overview shows inside another's card, set there
 	in.UsageBound = cur.UsageBound
 	// how agents' lists name models, set on its own for the agents to be told
@@ -479,6 +497,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.BusyLoad = cur.BusyLoad // and so is this (busy-load)
 	in.CodexAgentsV1 = cur.CodexAgentsV1
 	in.FullContext = cur.FullContext     // set on its own (full-context)
+	in.DefaultWindow = cur.DefaultWindow // and so is Default window
 	in.CompactAt = cur.CompactAt         // and so is the threshold
 	in.AgentCompacts = cur.AgentCompacts // and each agent's own (agent-compact)
 	// and where in its window each compacts (agent-compact-pct)

@@ -184,6 +184,7 @@ var cliForRoute = map[string]string{
 	"GET /api/agent-models/{id}":           "magpie models",
 	"POST /api/agents/uninstall/{id}":      "magpie agents uninstall",
 	"GET /api/settings":                    "magpie settings list",
+	"GET /api/ram":                         "magpie heap",
 	"POST /api/settings":                   "magpie settings set",
 	"POST /api/settings/account-discovery": "magpie accounts discovery",
 	"POST /api/settings/search-api":        "magpie search",
@@ -223,6 +224,7 @@ var cliForRoute = map[string]string{
 	"GET /api/library":                     "magpie library",
 	"GET /api/library/native":              "magpie library native",
 	"POST /api/library/{what}/{action}":    "magpie library",
+	"POST /api/library/skills/diff":        "magpie library skill diff",
 	"GET /api/plugins":                     "magpie plugin",
 	"POST /api/plugins/{op}":               "magpie plugin",
 	"GET /api/login/usage":                 "magpie quota",
@@ -253,10 +255,11 @@ var cliForRoute = map[string]string{
 	"POST /api/update/install":             "magpie update",
 	"GET /api/model-price":                 "magpie model price",
 	"POST /api/model-price":                "magpie model price",
+	"GET /api/model-price/models":          "magpie model price <model> like",
 }
 
 var notYet = map[string]string{
-	"POST /api/agent-fast":                       A,  // agent_models.go
+	"POST /api/agent-fast":                       "magpie <agent> fast: an agent id is no top-level command",
 	"POST /api/agent-models/{id}":                A,  // agent_models.go
 	"GET /api/agents-off":                        A,  // agents_off.go
 	"POST /api/agents-off":                       A,  // agents_off.go
@@ -283,6 +286,7 @@ var notYet = map[string]string{
 	"POST /api/agents/arrange":                   W,  // api.go
 	"POST /api/agents/here":                      A,  // api.go
 	"POST /api/agents/cli/{id}":                  A,  // api.go
+	"POST /api/agents/claude-folder":             A,  // api.go
 	"POST /api/agents/disconnect-offline/{id}":   A,  // api.go
 	"POST /api/agents/rescan":                    A,  // api.go
 	"POST /api/agents/restart/{id}":              A,  // api.go
@@ -353,6 +357,7 @@ var notYet = map[string]string{
 	"POST /api/settings/port":                    S2, // api.go
 	"POST /api/settings/preferred-providers":     S2, // api.go: the providers whose models the pickers show first, set on their own
 	"POST /api/settings/qoder-checkin":           S2, // api.go
+	"POST /api/settings/quota-every":             S2, // api.go
 	"POST /api/settings/quota-left":              S2, // api.go
 	"POST /api/settings/quota-reads":             S2, // api.go
 	"POST /api/settings/redact-actions":          S2, // api.go
@@ -546,6 +551,8 @@ var notYet = map[string]string{
 	"POST /api/plugins/registry":                 P,  // plugins.go
 	"GET /api/privacy-model":                     S2, // privacymodel.go
 	"POST /api/privacy-model":                    S2, // privacymodel.go
+	"GET /api/image-reader":                      S2, // imagereader.go
+	"POST /api/image-reader":                     S2, // imagereader.go
 	"GET /api/claude/mode":                       P,  // providers.go
 	"GET /api/gateway/call":                      P,  // providers.go
 	"GET /api/icons/{name}":                      W,  // providers.go

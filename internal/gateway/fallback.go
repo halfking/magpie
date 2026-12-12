@@ -145,7 +145,7 @@ func (c candidate) unmasked() bool { return provider.UnmaskedBy(c.redact, c.p) }
 // or with extra a Claude account as it is set not to spend extra usage
 // (provider.ClaudeExtraUsage) or its extra usage is at its cap.
 type capHold struct {
-	cap  int
+	cap  float64
 	used float64
 	// amount: held at a window's fixed amount (provider.CapHold.Amount),
 	// count of it used, in unit
@@ -164,6 +164,30 @@ type capHold struct {
 	// spend: a key held at the spend cap set on it (provider.SpendCap),
 	// cap then 100 and used the share of it spent
 	spend *spendHold
+	// window: the window holding it (provider.CapHold.Window), own when
+	// the cap there is that window's own; spends: what the account is
+	// set to spend past its vendor's 100% ("credits", "extra usage"),
+	// which a cap below 100 holds it before (zwm_vincent on X: credits
+	// on, a 99% cap, every turn refused at 98%)
+	window string
+	own    bool
+	spends string
+}
+
+// capHoldOf is the hold h of the account a, its caps caps, puts on it:
+// the window and the cap there, and what a cap the user set keeps it from
+// spending past its vendor's 100%.
+func capHoldOf(h *provider.CapHold, a *provider.Account, caps provider.WindowCaps) *capHold {
+	out := &capHold{cap: h.Cap, used: h.Used, back: h.Back, noCredits: h.Credits, extra: h.Credits && a.Agent == "claude", amount: h.Amount, count: h.Count, unit: h.Unit, window: h.Window, own: h.Own}
+	if !h.Credits && !caps.Credits {
+		switch a.Agent {
+		case "codex":
+			out.spends = "credits"
+		case "claude":
+			out.spends = "extra usage"
+		}
+	}
+	return out
 }
 
 // spendHold is how a key is held at its spend cap: the cap, what magpie
@@ -756,6 +780,11 @@ func planFallbackGroup(g provider.Group, ms []provider.Member, from provider.Pro
 	var asides []candidate
 	var wAsides []Weighed
 	out := planLevel(g, ms, 0, from, pl, &asides, &wAsides, []provider.Group{g})
+	if peaks(g.Routing) {
+		var order []Weighed
+		out, order = peakBehind(out, pl.order[at:], peakClock(), 0)
+		pl.order = append(pl.order[:at], order...)
+	}
 	if sinks(g.Sinks(), g.Routing) {
 		var order []Weighed
 		out, order = sinkPlanned(out, pl.order[at:])
@@ -803,6 +832,9 @@ func planGroupAs(g provider.Group, ms []provider.Member, from provider.Protocol,
 	var other bool
 	out, pl.order, pl.left, other = standInsOut(out, pl.order, pl.left, false)
 	asides, wAsides, pl.left, _ = standInsOut(asides, wAsides, pl.left, other)
+	if peaks(g.Routing) {
+		out, pl.order = peakBehind(out, pl.order, peakClock(), 0)
+	}
 	if sinks(g.Sinks(), g.Routing) {
 		out, pl.order = sinkPlanned(out, pl.order)
 	}
@@ -944,7 +976,7 @@ func planLevel(g provider.Group, ms []provider.Member, depth int, from provider.
 				}
 				sub := planned{dry: pl.dry}
 				cs := planLevel(m.Via[depth], ms[i:j], depth+1, from, &sub, asides, wAsides, hold)
-				cs, sub.order = sinkOwn(m.Via[depth], cs, sub.order)
+				cs, sub.order = sinkOwn(m.Via[depth], cs, sub.order, depth+1)
 				pl.left = append(pl.left, sub.left...)
 				pl.capped = append(pl.capped, sub.capped...)
 				pl.unlisted = append(pl.unlisted, sub.unlisted...)
@@ -1042,7 +1074,7 @@ func planLevel(g provider.Group, ms []provider.Member, depth int, from provider.
 			at := len(pl.order)
 			cs := planLevel(m.Via[depth], ms[i:j], depth+1, from, pl, asides, wAsides, hold)
 			var order []Weighed
-			cs, order = sinkOwn(m.Via[depth], cs, pl.order[at:])
+			cs, order = sinkOwn(m.Via[depth], cs, pl.order[at:], depth+1)
 			pl.order = append(pl.order[:at], order...)
 			out = append(out, cs...)
 			i = j
@@ -1061,13 +1093,18 @@ func planLevel(g provider.Group, ms []provider.Member, depth int, from provider.
 	return out
 }
 
-// sinkOwn is cs, the keys and accounts of sub, a group in a group, as
-// planLevel planned them, with those that sank behind the others when
-// sub's own Sink is on, and order, what the trace says of each, kept with
-// them (#2255, ggbdpq): a nested group is planned by its own routing
+// sinkOwn is cs, the keys and accounts of sub, a group in a group depth
+// groups down from the one asked for, as planLevel planned them, with
+// those in their plan's peak hours behind the others of their model as
+// sub's routing lets (peakBehind), then those that sank behind the others
+// when sub's own Sink is on, and order, what the trace says of each, kept
+// with them (#2255, ggbdpq): a nested group is planned by its own routing
 // (#576) and rules, and its Sink was left unread, only the group the
 // agent asked for sinking.
-func sinkOwn(sub provider.Group, cs []candidate, order []Weighed) ([]candidate, []Weighed) {
+func sinkOwn(sub provider.Group, cs []candidate, order []Weighed, depth int) ([]candidate, []Weighed) {
+	if peaks(sub.Routing) {
+		cs, order = peakBehind(cs, order, peakClock(), depth)
+	}
 	if !sinks(sub.Sinks(), sub.Routing) {
 		return cs, order
 	}
@@ -1138,7 +1175,7 @@ func capHeld(p, acct provider.Provider, model string, now time.Time) *capHold {
 		}
 		return nil
 	}
-	return &capHold{cap: h.Cap, used: h.Used, back: h.Back, noCredits: h.Credits, extra: h.Credits && a.Agent == "claude", amount: h.Amount, count: h.Count, unit: h.Unit}
+	return capHoldOf(h, a, caps)
 }
 
 // cappedError says why a request for model went nowhere when every account
@@ -1212,9 +1249,21 @@ func heldReasons(ws []Weighed, now time.Time) ([]string, time.Time) {
 		if w.Capped == 0 {
 			continue
 		}
-		s := fmt.Sprintf("%s (%s) is at %.0f%% of a usage window, past its %d%% cap", w.Name, w.shown(), w.Used, w.Capped)
-		if w.CapTurn > 0 && w.Used < float64(w.Capped) {
-			s = fmt.Sprintf("%s (%s) is at %.0f%% of a usage window, and its next turn would take it past its %d%% cap: %s", w.Name, w.shown(), w.Used, w.Capped, capTurnWhy(w.CapTurn, w.CapAhead))
+		capText := provider.FormatCap(w.capShare())
+		of := "a usage window"
+		if w.CapWindow != "" {
+			of = "its " + strconv.Quote(w.CapWindow) + " window"
+		}
+		s := fmt.Sprintf("%s (%s) is at %s%% of %s, past its %s%% cap", w.Name, w.shown(), capUsedText(w.Used, w.capShare()), of, capText)
+		if w.CapTurn > 0 && w.Used < w.capShare() {
+			s = fmt.Sprintf("%s (%s) is at %s%% of %s, and its next turn would take it past its %s%% cap: %s", w.Name, w.shown(), capUsedText(w.Used, w.capShare()), of, capText, capTurnWhy(w.CapTurn, w.CapAhead))
+		}
+		var spends string
+		if w.CapSpends != "" && !w.NoCredits && w.SpendCap == 0 && !w.Budget && w.Unread == "" {
+			// set to spend its credits, which the vendor spends only past
+			// its own 100%: the user's cap below that holds it first, and
+			// they are never reached (zwm_vincent on X)
+			spends = fmt.Sprintf(". It is set to spend %s, which are spent only past 100%% of a window, so this cap holds it before any are", spendsText(w.CapSpends))
 		}
 		if w.CapAmount > 0 {
 			s = fmt.Sprintf("%s (%s) has used %s %s of a usage window, past its cap of %s", w.Name, w.shown(), amountText(w.CapCount), w.CapUnit, amountText(w.CapAmount))
@@ -1247,7 +1296,7 @@ func heldReasons(ws []Weighed, now time.Time) ([]string, time.Time) {
 				soonest = *w.CapBack
 			}
 		}
-		held = append(held, s)
+		held = append(held, s+spends)
 	}
 	return held, soonest
 }
@@ -1328,13 +1377,42 @@ func spendPeriod(period string, since *time.Time, now time.Time) string {
 	return "for today"
 }
 
+// spendsText is what Weighed.CapSpends names, as a reason tells it.
+func spendsText(spends string) string {
+	if spends == "extra usage" {
+		return "its extra usage"
+	}
+	return "its " + spends
+}
+
+// capAdvice is where the caps holding ws are changed: the account's Usage
+// cap, or the meter of a window whose own cap holds it, by name when
+// one account is held (zwm_vincent on X, with a cap on each window).
+func capAdvice(ws []Weighed) string {
+	if w := capHeldOne(ws); w != nil && w.CapWindow != "" {
+		// the account by the name the reason gives it: one the user named
+		// isn't told by its sign-in here either
+		who := "<account>"
+		if w.shown() == w.Who {
+			who = shellWord(w.Who)
+		}
+		where, cmd := "Providers → the account's Usage cap", fmt.Sprintf("magpie provider account-cap %s %s <percent|off>", w.Provider, who)
+		if w.CapOwn {
+			where = fmt.Sprintf("Providers → the account's %s meter", strconv.Quote(w.CapWindow))
+			cmd = fmt.Sprintf("magpie provider account-cap %s %s --window %s <percent|none>", w.Provider, who, shellWord(w.CapWindow))
+		}
+		return fmt.Sprintf("raise or lift the cap in magpie (%s, or %s)", where, cmd)
+	}
+	return "raise or lift the cap in magpie (Providers → the account's cap, or magpie provider account-cap)"
+}
+
 // heldAdvice is how to go on now past what heldBy says holds, by what
 // ws holds back from being spent: a Codex account's credits, a Claude
 // account's extra usage, or both.
 func heldAdvice(ws []Weighed) string {
 	capped, noCredits := heldBy(ws)
 	if !noCredits {
-		return "raise or lift the cap in magpie (Providers → the account's cap, or magpie provider account-cap)"
+		return capAdvice(ws)
 	}
 	credits, extra := heldSpends(ws)
 	var let []string
@@ -1419,6 +1497,32 @@ func cappedRecord(ws []Weighed) string {
 	return "every account held: at its usage cap or set not to spend " + notSpent(ws)
 }
 
+// capHeldOne is the one of ws held at a usage cap the user set on it, a
+// share of one of its windows, for the GUI to say why in the reader's own
+// words, which window, its use, the cap, and where that cap is changed
+// (Route.CapHeld, Call.CapHeld): cappedRecord's "every account at its
+// usage cap" said none of it, at 98% of a 99% cap with credits on
+// (zwm_vincent on X). nil when none or several are held, or one is held
+// for something else: credits it won't spend, a spend cap or budget, an
+// amount, usage that can't be read.
+func capHeldOne(ws []Weighed) *Weighed {
+	var one *Weighed
+	for i, w := range ws {
+		if w.Capped == 0 {
+			continue
+		}
+		if one != nil || w.NoCredits || w.SpendCap > 0 || w.Budget || w.Unread != "" || w.CapAmount > 0 {
+			return nil
+		}
+		one = &ws[i]
+	}
+	if one == nil {
+		return nil
+	}
+	w := *one
+	return &w
+}
+
 // unread says whether one of ws is held as its usage can't be told
 // (carefulDoubt).
 func unread(ws []Weighed) bool {
@@ -1465,8 +1569,10 @@ func barredOf(cs []candidate, q provider.Provider, fallback bool, from provider.
 		w := weighed(c, q, weighing{}, fallback, from)
 		w.Unlisted, w.Via = true, via
 		if h := c.capped; h != nil {
-			w.Capped, w.Used, w.NoCredits, w.ExtraUsage, w.Unread, w.CapTurn, w.CapAhead = h.cap, h.used, h.noCredits, h.extra, h.unread, h.turn, h.ahead
+			w.Capped, w.CapShare = traceCap(h.cap)
+			w.Used, w.NoCredits, w.ExtraUsage, w.Unread, w.CapTurn, w.CapAhead = h.used, h.noCredits, h.extra, h.unread, h.turn, h.ahead
 			w.CapAmount, w.CapCount, w.CapUnit = h.amount, h.count, h.unit
+			w.CapWindow, w.CapOwn, w.CapSpends = h.window, h.own, h.spends
 			if sp := h.spend; sp != nil {
 				w.SpendCap, w.Spent, w.SpendPeriod = sp.usd, sp.spent, sp.period
 				w.SpendAmount, w.SpendCur, w.SpendRate = sp.amount, sp.cur, sp.rate
@@ -2659,15 +2765,23 @@ func saysLength(status int, body []byte) bool {
 
 // copilotGeminiMargin is how far into a Gemini model's window a request
 // must be for Copilot's bare 400 "invalid request body" to be taken as too
-// long for it. Copilot answers a Gemini conversation past the model's input
-// limit with that and nothing more: a pi session on gemini-4-neon (983,040
-// tokens) was refused at an estimate of 842,667 and 849,622, every turn,
-// while the same conversation cut to 798,942 was answered; Copilot counts
-// about 1.2 of the estimate. pi, told it as the vendor's error, never
-// compacted. The same words also answer a tool schema Copilot's Gemini
-// can't take (copilotGeminiToolsFit), on a request of any size, so the
-// margin keeps a small request's refusal the vendor's.
-const copilotGeminiMargin = 0.8
+// long for it: past the whole window, by magpie's own estimate. Copilot
+// answers a Gemini conversation past the model's input limit with that and
+// nothing more: a pi session on gemini-4-neon (983,040 tokens) was refused
+// at an estimate of 842,667 and 849,622, every turn, while the same
+// conversation cut to 798,942 was answered; Copilot counts about 1.2 of
+// the estimate. But the same words answer a request Copilot can't read
+// at any size: a tool schema Copilot's Gemini can't take
+// (copilotGeminiToolsFit), a picture cut off before its end
+// (yuushabu_buyinn on X: a Claude Code conversation at ~94K, told it was
+// too long at 0.8 of the window, compacted, and its compaction, holding
+// the same picture, was refused the same way). Told as too long, such a
+// refusal has the agent compact for nothing; told as the vendor said it,
+// an overflow under the window costs the agent one error it can compact
+// past itself. So the words are the vendor's below the window, and too
+// long only once the estimate alone, which counts less than Copilot does,
+// is past it.
+const copilotGeminiMargin = 1.0
 
 // copilotGeminiBare says a failure is Copilot's bare 400 "invalid request
 // body" for one of its Gemini models (copilotGeminiMargin), as Copilot
@@ -2714,6 +2828,14 @@ func copilotGeminiBare(p provider.Provider, model string, status int, body []byt
 // window is never less than it, nor than the most the provider's list
 // says the model may be asked for (windowMost).
 func tooLongUnsaid(p provider.Provider, model string, tokens, held, status int, body []byte) (string, bool) {
+	return tooLongUnsaidOf(p, model, func() int { return tokens }, held, status, body)
+}
+
+// tooLongUnsaidOf is tooLongUnsaid with the request's size counted only
+// once the answer could be about length: serve's failed tries, a 429 or a
+// 5xx most of them, then never read the whole request again. A count
+// below zero is a request that can't be read, never too long.
+func tooLongUnsaidOf(p provider.Provider, model string, tokens func() int, held, status int, body []byte) (string, bool) {
 	unsaid := unsaidOverflows(p, status)
 	if !unsaid && status != 400 && status != 422 {
 		return "", false
@@ -2745,12 +2867,13 @@ func tooLongUnsaid(p provider.Provider, model string, tokens, held, status int, 
 	case bare && !unsaid:
 		margin = copilotGeminiMargin
 	}
-	if float64(tokens) < float64(window)*margin {
+	est := tokens()
+	if est < 0 || float64(est) < float64(window)*margin {
 		return "", false
 	}
-	msg := fmt.Sprintf("prompt is too long: about %d tokens, more than %s's context window of %d", tokens, model, window)
-	if float64(tokens) < float64(window) {
-		msg = fmt.Sprintf("prompt is too long: about %d tokens, more than %s takes here, though its context window is %d", tokens, model, window)
+	msg := fmt.Sprintf("prompt is too long: about %d tokens, more than %s's context window of %d", est, model, window)
+	if float64(est) < float64(window) {
+		msg = fmt.Sprintf("prompt is too long: about %d tokens, more than %s takes here, though its context window is %d", est, model, window)
 	}
 	said := strings.TrimSpace(vendorMessage(body))
 	if len(said) > 200 {
@@ -3117,7 +3240,7 @@ func roomy(cs []candidate, pl planned, from provider.Protocol, body []byte) (out
 	if len(windows) < 2 || least == 0 || len(body)/4 < least {
 		return cs, pl, nil, nil
 	}
-	f := parsedOf(from, body, false)
+	f := parsedOf(from, body, false, true)
 	if !f.ok {
 		return cs, pl, nil, nil
 	}
@@ -3241,12 +3364,15 @@ func matesLast(left []candidate, c candidate) {
 // before it (#248), and a reply that isn't streamed is held whole to read
 // for one.
 type holdWriter struct {
-	w       http.ResponseWriter
-	hold    bool
-	header  http.Header
-	status  int
-	passing bool
-	held    bytes.Buffer
+	// keepAfter is how long its stream waits before its agent is kept
+	// alive (heldAfter)
+	keepAfter time.Duration
+	w         http.ResponseWriter
+	hold      bool
+	header    http.Header
+	status    int
+	passing   bool
+	held      bytes.Buffer
 
 	stream     bool      // a stream held until its first content
 	since      time.Time // when it began
@@ -3443,7 +3569,7 @@ var errSlowStart = errors.New("let go: no first token in time")
 var errLooped = errors.New("ended: the reply was stuck in a loop")
 
 func newHoldWriter(w http.ResponseWriter, hold bool) *holdWriter {
-	return &holdWriter{w: w, hold: hold, header: http.Header{}, first: firstToken{start: time.Now()}}
+	return &holdWriter{w: w, hold: hold, header: http.Header{}, first: firstToken{start: time.Now()}, keepAfter: heldAfterSet()}
 }
 
 func (h *holdWriter) Header() http.Header { return h.header }
@@ -3956,7 +4082,7 @@ func (h *holdWriter) scan() {
 		h.flow()
 		return
 	}
-	if (h.thinking || h.buffered || waiting || h.keptQuiet()) && (time.Since(h.since) >= keepHeldAfter || h.alive != nil && h.alive.sent) {
+	if (h.thinking || h.buffered || waiting || h.keptQuiet()) && (time.Since(h.since) >= h.heldAfter() || h.alive != nil && h.alive.sent) {
 		h.keepAlive()
 	}
 }
@@ -3973,6 +4099,32 @@ func (h *holdWriter) scan() {
 // (mrten_95615 on Discord). A failure before it is still a status, its
 // Retry-After with it.
 var keepHeldAfter = 3 * time.Second
+
+// heldNever is the user's KeepHeldAfter of -1: never sent early.
+const heldNever = 100 * 365 * 24 * time.Hour
+
+// heldAfterSet is keepHeldAfter, or the user's KeepHeldAfter in seconds
+// (#1421, LoneFireBlossom: an agent that reads a status, not a stream's
+// error, to fail over or retry itself), read once a try.
+func heldAfterSet() time.Duration {
+	n := settings.Shared().KeepHeldAfter
+	switch {
+	case n == nil || *n == 0:
+		return keepHeldAfter
+	case *n < 0:
+		return heldNever
+	}
+	return time.Duration(min(*n, 3600)) * time.Second
+}
+
+// heldAfter is how long h's stream waits before its agent is kept alive:
+// heldAfterSet as h was made.
+func (h *holdWriter) heldAfter() time.Duration {
+	if h.keepAfter > 0 {
+		return h.keepAfter
+	}
+	return keepHeldAfter
+}
 
 // keepHeldEvery is the longest a held stream's agent goes without a
 // comment once it has its 200, under keepaliveEvery: the same proxy waits
@@ -4466,7 +4618,7 @@ func (h *holdWriter) keepQueued() func() {
 				return
 			case <-tick.C:
 				h.mu.Lock()
-				if (time.Since(began) >= keepHeldAfter || h.alive.sent) && (h.ctx == nil || h.ctx.Err() == nil) {
+				if (time.Since(began) >= h.heldAfter() || h.alive.sent) && (h.ctx == nil || h.ctx.Err() == nil) {
 					h.keepAlive()
 					if h.alive.sent {
 						h.hold = true
@@ -4527,7 +4679,7 @@ func (h *holdWriter) watch() func() {
 				// an agent already kept alive (keepQueued, an earlier try)
 				// goes on hearing one every keepaliveEvery: waiting
 				// keepHeldAfter again left it up to twice that with none
-				if time.Since(began) >= keepHeldAfter || h.alive != nil && h.alive.sent {
+				if time.Since(began) >= h.heldAfter() || h.alive != nil && h.alive.sent {
 					h.keepQuiet()
 				}
 				h.onClock()
@@ -5265,7 +5417,27 @@ func errorCode(raw json.RawMessage) string {
 	if c, ok := e.Code.(string); ok && c != "" {
 		return c
 	}
+	if c := errorCodeText(e.Code); len(c) > 3 {
+		// a vendor's own number, no HTTP status: SenseTime's 100041
+		// (#7050), which its type alone (invalid_request_error) doesn't
+		// tell from any other 400
+		return c
+	}
 	return e.Type
+}
+
+// errorCodeText is an error's code as text: a string as it is, a whole number
+// in decimal (SenseTime's "code":100041), "" for anything else.
+func errorCodeText(code any) string {
+	switch c := code.(type) {
+	case string:
+		return c
+	case float64:
+		if c == math.Trunc(c) && math.Abs(c) < 1e15 {
+			return strconv.FormatInt(int64(c), 10)
+		}
+	}
+	return ""
 }
 
 // policyCode is an error code that names the vendor's usage policy:
@@ -5345,6 +5517,8 @@ func policyRefusal(raw []byte) (string, bool) {
 		return note(c)
 	case strings.TrimSpace(msg) == highRiskRefusal:
 		return note("high risk")
+	case errorCodeText(code) == senseTimeRefusedCode && senseTimeRefusedWords.MatchString(msg):
+		return note(senseTimeRefusedCode)
 	}
 	if m := magpieRefusedLine.FindStringSubmatch(msg); m != nil {
 		// another magpie's refusal (a remote magpie a provider points
@@ -5390,6 +5564,24 @@ func nimScreened(raw []byte) (string, bool) {
 	}
 	return "", false
 }
+
+// senseTimeRefusedCode is the code SenseTime's content safety check
+// refuses a request's input or reply with, in an HTTP 400, at Raccoon
+// (商汤小浣熊) and SenseNova: {"error":{"code":100041,"message":
+// "Inappropriate input/output rejected for security reasons","param":null,
+// "type":"invalid_request_error"}} (#7050, Morphone0429; QingLong-C again
+// on 0.1.4656 through ZCode). The same request sent again was answered:
+// it is the request's content, not the account, so the group's next
+// member is asked and nobody rests. Read only from the error object's own
+// code, a number there, and only with senseTimeRefusedWords in its own
+// message: another vendor's 100041, or a 400 that quotes the words, is
+// not one.
+const senseTimeRefusedCode = "100041"
+
+// senseTimeRefusedWords are SenseTime's words beside senseTimeRefusedCode,
+// in the message as the vendor said it or as magpie keeps it, the
+// provider's name before it ("商汤小浣熊: Inappropriate input/output …").
+var senseTimeRefusedWords = lazyre.New(`(?i)\binappropriate input/output\b`)
 
 // highRiskRefusal is an error's whole message that is a refusal with no
 // code beside it (#2400, Jichao: what the agent showed, the vendor not

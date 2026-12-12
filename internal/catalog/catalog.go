@@ -745,9 +745,9 @@ func loadGen() (map[string]mdProvider, int) {
 				}
 				var m map[string]mdProvider
 				if json.Unmarshal(b, &m) == nil && len(m) > 0 {
-					// and the embedding models v1 leaves out, which
-					// models.dev's v2 lists and prices (embeddings.go)
-					addEmbeddings(m, readEmbeddings())
+					// and the embedding and decision models v1 leaves out, which
+					// models.dev's v2 lists and prices (v2models.go)
+					addV2(m, readV2())
 					shareCatalog(m)
 					mdev = m
 					votes, reasons := map[string]int{}, map[string]int{}
@@ -1063,9 +1063,9 @@ func syncLock(ctx context.Context, onlyIfMissing bool) error {
 	// the lab catalog beside it is best effort: without it the provider
 	// catalog answers alone, and one kept before is kept
 	labsChanged, _ := syncLabs(ctx)
-	// and v2's embedding models likewise (embeddings.go)
-	embeddingsChanged, _ := syncEmbeddings(ctx)
-	if changed || labsChanged || embeddingsChanged {
+	// and v2's embedding and decision models likewise (v2models.go)
+	v2Changed, _ := syncV2(ctx)
+	if changed || labsChanged || v2Changed {
 		Reset()
 		Touched() // names, reasoning levels and context windows may be others
 	}
@@ -1073,11 +1073,11 @@ func syncLock(ctx context.Context, onlyIfMissing bool) error {
 }
 
 // Stale reports whether no catalog exists or the cache is older than a day
-// (fresh.go), or magpie's has no lab catalog or v2 embedding models
-// beside it yet (labs.go, embeddings.go).
+// (fresh.go), or magpie's has no lab catalog or v2 embedding and decision
+// models beside it yet (labs.go, v2models.go).
 func Stale() bool {
 	src := Source()
-	if src == "" || labsMissing() || embeddingsMissing() {
+	if src == "" || labsMissing() || v2Missing() {
 		return true
 	}
 	st, err := os.Stat(src)
@@ -1632,11 +1632,12 @@ func NameOf(id string) string {
 	if n, ok := found(b, names); ok {
 		return n
 	}
-	if s, ok := normalFor(b); ok && !snapshotted(b) {
+	if s, ok := normalFor(b); ok && !snapshotted(b) && SameModel(s) == SameModel(b) {
 		// another spelling of a model it names: Claude Code's
 		// claude-mythos-5-2 is the claude-mythos-5.2 a router lists.
-		// A snapshot's dated id (Ark's kimi-k3-1-pro-261024) is not
-		// the model's name: it keeps its id
+		// A snapshot's dated id (Ark's kimi-k3-1-pro-261024, or
+		// OpenAI's gpt-6.1-sol-2026-09-29, which normalFor reads
+		// without its date) is not the model's name: it keeps its id
 		if n, ok := found(s, names); ok {
 			return n
 		}
@@ -2118,9 +2119,17 @@ func untagged(b string) (string, bool) {
 // dot or dash ("kimi-k3.1-pro", "kimi-k3-1-pro"), case and gaps, and a
 // snapshot date (Ark's six digits, "-261024"; "-20260801") don't keep
 // them apart, while a variant does (-pro-max is not -pro, -mini not the
-// model, k3.1 not k3). False for an id it knows as given, or none.
+// model, k3.1 not k3). And last OpenAI's dashed date (undated), which
+// SameModel keeps: a relay's gpt-6.1-sol-2026-09-29 has gpt-6.1-sol's
+// window (#5643), while a snapshot listed as given, or under another
+// spelling, keeps its own (gpt-4o-2024-05-13's reply limit is 4096,
+// gpt-4o's 16384). False for an id it knows as given, or none.
 func normalFor(b string) (string, bool) {
-	n, ok := normal[SameModel(b)]
+	k := SameModel(b)
+	n, ok := normal[k]
+	if u, dated := undated(k); !ok && dated {
+		n, ok = normal[u]
+	}
 	if !ok || n == b {
 		return "", false
 	}
@@ -3031,7 +3040,8 @@ func parseCodex(b []byte) ([]Model, error) {
 		// the window Codex holds a conversation to (272K on a ChatGPT
 		// plan), which models.dev's input limit for the id, OpenAI's
 		// API's (gpt-5.5's 922K), would otherwise stand in for
-		mm := Model{ID: m.Slug, Name: m.DisplayName, Provider: "openai", ImageInput: imageInput(m.Input), Context: Window(m.Context)}
+		mm := Model{ID: m.Slug, Name: m.DisplayName, Provider: "openai", ImageInput: imageInput(m.Input), Context: Window(m.Context),
+			InputModalities: Kinds(m.Input)}
 		if m.Max > m.Context && m.Context > 0 {
 			mm.MaxContext = m.Max
 		}

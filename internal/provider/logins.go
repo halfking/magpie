@@ -788,16 +788,30 @@ func claudeProfileAccount() (map[string]any, bool) {
 	if settings.AccountDiscoveryOff() {
 		return nil, false
 	}
-	acct, err := filememo.Read("claude account", claudeProfilePath(), func(b []byte) (map[string]any, error) {
-		var m struct {
-			OAuthAccount map[string]any `json:"oauthAccount"`
-		}
-		d := json.NewDecoder(bytes.NewReader(b))
-		d.UseNumber()
-		err := d.Decode(&m)
-		return m.OAuthAccount, err
-	})
+	acct, err := filememo.Read("claude account", claudeProfilePath(), parseClaudeAccount)
 	return acct, err == nil && acct != nil
+}
+
+// parseClaudeAccount is the oauthAccount of a Claude Code state file,
+// numbers kept as written. The file runs to hundreds of KB and Claude
+// Code rewrites it all through a session: it is scanned in place, and
+// only the account (under 1 KB) is decoded, not the file copied into a
+// decoder's buffer first.
+func parseClaudeAccount(b []byte) (map[string]any, error) {
+	var m struct {
+		OAuthAccount json.RawMessage `json:"oauthAccount"`
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	if len(m.OAuthAccount) == 0 {
+		return nil, nil
+	}
+	var acct map[string]any
+	d := json.NewDecoder(bytes.NewReader(m.OAuthAccount))
+	d.UseNumber()
+	err := d.Decode(&acct)
+	return acct, err
 }
 
 // ClaudeTrustedProjects are the projects keys of the folders the user
@@ -1121,6 +1135,13 @@ func rememberLogins(force bool) {
 	if !force && !loginsLookDue() {
 		return
 	}
+	// Claude Code's sign-in is read before the lock, which every request
+	// takes (Accounts): on a Mac it is a keychain read, which waits for a
+	// prompt's answer (keychainHold) when one is up. liveLogin below has
+	// it from claudeCredential's cache then (#9846).
+	if !accountRemoved("claude") && !claudeApart("claude") {
+		claudeCredential()
+	}
 	loginsMu.Lock()
 	defer loginsMu.Unlock()
 	// another ask may have looked while this one waited for the lock
@@ -1133,10 +1154,19 @@ func rememberLogins(force bool) {
 	now := time.Now().UTC().Truncate(time.Second)
 	changed := false
 	for _, agent := range loginAgents {
-		if accountRemoved(agent) {
+		// kept apart from Claude Code: the account it held is neither
+		// lapsed nor held anew (claude_isolated.go)
+		if accountRemoved(agent) || claudeApart(agent) {
 			continue
 		}
 		l, ok := liveLogin(agent)
+		if agent == "claude" && claudeKeychainUnknown() {
+			// the keychain Claude Code keeps its sign-in in couldn't be
+			// read: who it is signed in to is unknown, so the account it
+			// held is neither lapsed nor written over with the read
+			// before (#9846)
+			continue
+		}
 		if agent == "codex" {
 			// Codex's other folders' accounts (phantom3792 on X: only the
 			// default profile's account read a quota)
@@ -1552,6 +1582,9 @@ func switchLogin(agent, user string) error { return switchLoginBy(agent, user, f
 // itself (SwitchWhenSpent) rather than the user: the Codex app is then
 // restarted to follow it only when the user asked for that (RestartApp).
 func switchLoginBy(agent, user string, byMagpie bool) error {
+	if claudeApart(agent) {
+		return errClaudeIsolated
+	}
 	if pp, ok := pluginOfAgent(agent); ok {
 		return switchPluginLogin(pp, user)
 	}
@@ -1868,6 +1901,13 @@ func ForgetLogin(agent, user string) error {
 	if signedOut {
 		// gone from the agent too: nothing of it is served any more
 		ForgetAccounts()
+	}
+	if err == nil && agent == "codex" {
+		// what was set for the account goes with it, or it is listed
+		// under Resets and Warm up for good (visamzh on X)
+		if serr := forgetCodexAccountSettings(user); serr != nil {
+			log.Printf("codex: %s removed, its auto-use resets and own warm-up time kept: %v", user, serr)
+		}
 	}
 	return err
 }

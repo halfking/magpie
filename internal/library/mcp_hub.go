@@ -54,6 +54,7 @@ import (
 	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/mcpauth"
+	"github.com/yetone/magpie/internal/proc"
 )
 
 func init() { gateway.MCPHub = theHub{} }
@@ -183,7 +184,7 @@ const hubCallMargin = 10
 func hubEntryCall(ss []*Server) int {
 	most := 0
 	for _, s := range ss {
-		most = max(most, s.CallTimeout)
+		most = max(most, s.callSecs())
 	}
 	if time.Duration(most)*time.Second <= gateway.HubCallWait() {
 		return 0
@@ -405,9 +406,15 @@ func hubAbouts(ss []*Server) []gateway.HubServer {
 // hereOnly is whether s acts as this computer's user beyond what its
 // tools' arguments say (gateway.HubServer's HereOnly): Magpie Browser and
 // another magpie's router (keepsSession), and magpie's image, memory,
-// sessions and settings servers.
+// sessions, settings and mailbox servers.
 func hereOnly(s *Server) bool {
-	return keepsSession(s) || isSelf(s) || isMemory(s) || isSessions(s) || isSettings(s)
+	return keepsSession(s) || isSelf(s) || isMemory(s) || isSessions(s) || isSettings(s) || isMailbox(s)
+}
+
+// isMailbox is whether s is magpie's own mailbox server (`magpie mcp
+// mailbox`), where this computer's agents write to each other.
+func isMailbox(s *Server) bool {
+	return !s.Remote() && len(s.Args) >= 2 && s.Args[0] == "mcp" && s.Args[1] == "mailbox"
 }
 
 // isSettings is whether s is magpie's own settings server (`magpie mcp
@@ -455,8 +462,10 @@ func ownRoute(s *Server) string {
 // magpie's own folder, so its bridge names neither (czr on Discord: a
 // page Pi published through the router was sent to Claude Code, in the
 // user's home). Its other tools read no folder and keep no agent.
+// Magpie Mailbox's post keeps the agent that posted and its folder, as
+// publish does; reading keeps nothing.
 func wantsCaller(s *Server, tool string) bool {
-	return isSelf(s) || isMemory(s) || (serverKey(s) == artifactsKey && tool == artifactPublish)
+	return isSelf(s) || isMemory(s) || (serverKey(s) == artifactsKey && tool == artifactPublish) || (isMailbox(s) && tool == "post")
 }
 
 // visitorServers are ss without those the hub's caller of ctx isn't
@@ -1346,8 +1355,13 @@ func dialStdio(s *Server, changed func()) (*streamConn, error) {
 		return nil, healthErr(*bad)
 	}
 	var exitErr error
-	exited := make(chan struct{})
-	go func() { exitErr = tree.Wait(); close(exited) }()
+	exited, read := make(chan struct{}), make(chan struct{})
+	before, grace := beforeServerRead, proc.OutputGrace
+	go func() {
+		exitErr = tree.Wait()
+		close(exited)
+		closeOut(stdout, read, grace)
+	}()
 	var wmu sync.Mutex
 	c := &streamConn{}
 	c.send = func(_ context.Context, b []byte) error {
@@ -1371,11 +1385,13 @@ func dialStdio(s *Server, changed func()) (*streamConn, error) {
 		stop()
 	}
 	go func() {
+		before(exited)
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 64*1024), 16<<20)
 		for sc.Scan() {
 			c.read(sc.Bytes(), changed)
 		}
+		close(read)
 		// its output ended: it is ending, and says why once it has
 		select {
 		case <-exited:

@@ -171,6 +171,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		FetchPrivate:            []string{"nas.lan"},
 		GitHubToken:             "ghp_kept",
 		HideRequestText:         true,
+		ShowRequestText:         true,
 		RequestArchive:          true,
 		RequestArchiveMaxMB:     64,
 		RequestArchiveMB:        2048,
@@ -189,6 +190,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		UsageCardsHidden:        []string{"stepfun|balance"},
 		UsageWindowsHidden:      []string{"antigravity|Claude & GPT"},
 		ClientAgents:            map[string]string{"hermes-codex-thread-bridge": "codex"},
+		ClientLooks:             map[string]settings.ClientLook{"extension-bpoadfkc": {Name: "Translator"}},
 		UsageBound:              map[string]string{"relay-quota": "relay"},
 		PlainNames:              true,
 		PlainOwnNames:           true,
@@ -233,6 +235,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		WindowMaximised:         true,
 		WindowAt:                []int{-1440, 120},
 		FullContext:             true,
+		DefaultWindow:           true, // Long conversations' Default window, settings/full-context
 		DesktopLongest:          true,
 		DesktopIsolated:         true,
 		GuideHidden:             true,
@@ -286,6 +289,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.RedactModelDevice = "1"                       // Privacy's Advanced › the GPU the model runs on, set by its own route
 	was.Name = "Tokyo box"                            // Network and sharing's Advanced › Name, sent by its own row alone
 	was.TimeZone = "Asia/Tokyo"                       // Settings > Usage's Advanced › Time zone, sent by its own row alone
+	was.QuotaEvery = 15                               // Settings > Usage's Advanced › Background refresh, settings/quota-every
 	// Privacy's Advanced › how long and how much recorded gateway
 	// conversations are kept, each sent by its own row alone (wangdepan on X)
 	was.GatewayKeepDays, was.GatewayKeepMB = 45, 2048

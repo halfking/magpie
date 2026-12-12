@@ -86,6 +86,13 @@ type rTool struct {
 	// ExternalWebAccess is a web_search tool's mode: false is Codex's
 	// "cached", true its "live"
 	ExternalWebAccess json.RawMessage `json:"external_web_access,omitempty"`
+	// Filters / AllowedDomains / BlockedDomains scope a web_search tool by domain.
+	Filters *struct {
+		AllowedDomains []string `json:"allowed_domains,omitempty"`
+		BlockedDomains []string `json:"blocked_domains,omitempty"`
+	} `json:"filters,omitempty"`
+	AllowedDomains []string `json:"allowed_domains,omitempty"`
+	BlockedDomains []string `json:"blocked_domains,omitempty"`
 }
 
 // rFormat is what a custom (freeform) tool's input is: "text", or a
@@ -581,6 +588,10 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 			r.WebSearch = true
 			if len(t.ExternalWebAccess) > 0 {
 				r.WebAccess = t.ExternalWebAccess
+			}
+			if len(t.AllowedDomains) > 0 || len(t.BlockedDomains) > 0 ||
+				(t.Filters != nil && (len(t.Filters.AllowedDomains) > 0 || len(t.Filters.BlockedDomains) > 0)) {
+				r.WebSearchScoped = true
 			}
 		}
 		// a tool a search found is loaded where its result is
@@ -1713,7 +1724,11 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 				}
 				content = append(content, map[string]any{"type": t, "text": p.Text})
 			case File:
-				if m.Role != "assistant" && p.MediaType == "application/pdf" && p.Data != "" {
+				if r.audioOn && isAudio(p) && p.Data != "" && m.Role == "user" {
+					// a sound, to a Codex account's model that hears
+					// one, in the shape Codex sends it (codex_audio.go)
+					content = append(content, map[string]any{"type": "input_audio", "audio_url": dataURL(p)})
+				} else if m.Role != "assistant" && p.MediaType == "application/pdf" && p.Data != "" {
 					// the file itself, in Responses' own tongue (#5452):
 					// file_data goes with a filename, and a PDF is the
 					// file every Responses model reads
@@ -1958,21 +1973,40 @@ type rUsage struct {
 	} `json:"output_tokens_details"`
 	// Quota: as cUsage's, read and never told
 	Quota json.RawMessage `json:"quota,omitempty"`
+	// MagpieDeferred: earlier calls of the turn, booked with this reply
+	// and told apart from input_tokens as billable usage that never counts
+	// toward context size (#9584)
+	MagpieDeferred *struct {
+		InputTokens      int `json:"input_tokens"`
+		OutputTokens     int `json:"output_tokens"`
+		CachedTokens     int `json:"cached_tokens"`
+		CacheWriteTokens int `json:"cache_write_tokens"`
+	} `json:"magpie_deferred,omitempty"`
 }
 
 // usage: input_tokens is the whole prompt, what was read from the cache and
 // what was written to it among it.
 func (u rUsage) usage() Usage {
 	d := u.InputTokensDetails
-	return Usage{Input: max(u.InputTokens-d.CachedTokens-d.CacheWriteTokens, 0), Output: u.OutputTokens,
+	out := Usage{Input: max(u.InputTokens-d.CachedTokens-d.CacheWriteTokens, 0), Output: u.OutputTokens,
 		CacheRead: d.CachedTokens, CacheWrite: d.CacheWriteTokens, Reasoning: u.OutputTokensDetails.ReasoningTokens, Counted: quotaModel(u.Quota)}
+	if md := u.MagpieDeferred; md != nil && md.InputTokens+md.OutputTokens > 0 {
+		out.Deferred = &Usage{Input: max(md.InputTokens-md.CachedTokens-md.CacheWriteTokens, 0), Output: md.OutputTokens,
+			CacheRead: md.CachedTokens, CacheWrite: md.CacheWriteTokens}
+	}
+	return out
 }
 
 func (u Usage) responses() map[string]any {
 	in := u.prompt()
-	return map[string]any{"input_tokens": in, "output_tokens": u.Output, "total_tokens": in + u.Output,
+	out := map[string]any{"input_tokens": in, "output_tokens": u.Output, "total_tokens": in + u.Output,
 		"input_tokens_details":  map[string]any{"cached_tokens": u.CacheRead, "cache_write_tokens": u.CacheWrite},
 		"output_tokens_details": map[string]any{"reasoning_tokens": u.Reasoning}}
+	if d := u.Deferred; d != nil && d.prompt()+d.Output > 0 {
+		out["magpie_deferred"] = map[string]any{"input_tokens": d.prompt(), "output_tokens": d.Output,
+			"cached_tokens": d.CacheRead, "cache_write_tokens": d.CacheWrite}
+	}
+	return out
 }
 
 // responsesDecoder turns a Responses stream into events.
@@ -2539,8 +2573,9 @@ type responsesEncoder struct {
 	input customStream
 	// a message's output_item.done, and the events after it, wait here
 	// until its phase is known (phase.go, #2437)
-	heldMsg map[string]any
-	held    []heldEvent
+	heldMsg  map[string]any
+	held     []heldEvent
+	searches int // web_search_call items emitted so far
 }
 
 type heldEvent struct {
@@ -2828,6 +2863,7 @@ func (e *responsesEncoder) event(ev Event) {
 		e.closeItem()
 		e.release(phaseCommentary)
 		e.item++
+		e.searches++
 		item := responsesSearchItem(ev.Text, ev.Hits)
 		e.send("response.output_item.added", map[string]any{"output_index": e.item, "item": item})
 		e.send("response.web_search_call.completed", map[string]any{"output_index": e.item, "item_id": item["id"]})
@@ -2902,6 +2938,14 @@ func (e *responsesEncoder) finish() {
 		e.release(phaseFinal)
 	}
 	e.release("")
+	for range res.Usage.searches - e.searches {
+		e.item++
+		item := map[string]any{"id": "ws_" + newID(), "type": "web_search_call", "status": "completed"}
+		e.send("response.output_item.added", map[string]any{"output_index": e.item, "item": item})
+		e.send("response.web_search_call.completed", map[string]any{"output_index": e.item, "item_id": item["id"]})
+		e.send("response.output_item.done", map[string]any{"output_index": e.item, "item": item})
+		e.output = append(e.output, item)
+	}
 	e.send(typ, map[string]any{"response": e.response(status, extra)})
 }
 
@@ -2923,6 +2967,15 @@ func responsesSearchItem(query string, hits []Hit) map[string]any {
 // renderResponses is the non-streaming reply.
 func renderResponses(res Result, model string, named map[string]nsTool) []byte {
 	output := []any{}
+	already := 0
+	for _, p := range res.Parts {
+		if p.Kind == Search {
+			already++
+		}
+	}
+	for range res.Usage.searches - already {
+		output = append(output, map[string]any{"id": "ws_" + newID(), "type": "web_search_call", "status": "completed"})
+	}
 	for _, p := range res.Parts {
 		switch p.Kind {
 		case Text:

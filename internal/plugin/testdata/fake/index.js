@@ -221,6 +221,9 @@ export const FakePlugin = async ({ client, magpie }) => ({
     // $FAKE_CHAT_SEARCHES: a chat-only plugin that sets searches only when
     // magpie says it honours searches on chat-only plugins (magpie.chatSearches)
     if (process.env.FAKE_CHAT_SEARCHES && magpie?.chatSearches === true) cfg.provider[ID].searches = true
+    // $FAKE_SEARCH_CARDS: a chat-only plugin that sets searches only when
+    // magpie also says it reads magpie_search cards (magpie.searchCards)
+    if (process.env.FAKE_SEARCH_CARDS && magpie?.searchCards === true) cfg.provider[ID].searches = true
     // $FAKE_SEARCH_TOOL: the models (by id, comma-separated) whose upstream
     // runs the web search tool, the rest not, as Command Code's plan marks
     // its searching models (#1836)
@@ -447,8 +450,8 @@ export const FakePlugin = async ({ client, magpie }) => ({
           { name: "Week", used: 10, resetsAt: Math.floor(born / 1000) + 86400, span: 7 * 86400, amount: 120, limit: 1200, unit: "credits",
             runsOutAt: Math.floor(born / 1000) + 2 * 86400, runsOut: 80 },
           // a run-out the host can't read is not told; what outlasts the
-          // reset is passed on (plugins#1731)
-          { name: "Extra", used: 250, display: "$2.50", aside: true, runsOutAt: "not a date", runsOut: "12", outlasts: 7 },
+          // reset is passed on (plugins#1731), and that it was given free
+          { name: "Extra", used: 250, display: "$2.50", aside: true, runsOutAt: "not a date", runsOut: "12", outlasts: 7, free: true },
         ],
       }
     },

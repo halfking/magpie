@@ -3,10 +3,17 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"strings"
 
 	"github.com/yetone/magpie/internal/provider"
 )
+
+// sniffEventMost is the longest stream event read for its usage, as long as
+// sse.go's readers take a line. A reply echoes the request's tools in its
+// last event, so a turn with a thousand tools has one of megabytes, with the
+// usage in it (#5505).
+const sniffEventMost = 32 << 20
 
 // usageSniffer picks the usage block out of a provider reply that is being
 // copied to the client untouched. Streams are read line by line as they
@@ -18,6 +25,8 @@ type usageSniffer struct {
 	data  []byte // SSE data lines of the event in progress
 	over  bool   // the JSON body outgrew the cap; give up on it
 	u     Usage
+	// end: how far data's lines may be one whole value (dataWhole)
+	end jsonEnd
 	// served: the model the reply says answered it, the last it named
 	served string
 	// ended: the stream's last event went by (message_stop, [DONE],
@@ -26,8 +35,9 @@ type usageSniffer struct {
 	// failed: what an explicit error event said; a terminal event can end
 	// the stream successfully or with a failure despite its HTTP 200.
 	failed string
-	// failedNamed: the status the error frame named for itself, when it
-	// named one (#4855); 0 when it didn't
+	// failedNamed: the status the error frame named for itself (#4855),
+	// else the one its code and words stand for (eventStatus, #9464)
+	// when that is a 429 or a 5xx; 0 for neither
 	failedNamed int
 	// tail: what a Chat stream's chunks say of its end (chatTail)
 	tail chatTail
@@ -67,20 +77,25 @@ func (s *usageSniffer) write(b []byte) {
 		return
 	}
 	s.buf = append(s.buf, b...)
+	// what was held before b has no line end: a line of megabytes isn't
+	// searched again from its start on every write
+	from := len(s.buf) - len(b)
 	for {
-		i := bytes.IndexByte(s.buf, '\n')
+		i := bytes.IndexByte(s.buf[from:], '\n')
 		if i < 0 {
 			break
 		}
+		i += from
 		s.line(bytes.TrimSuffix(s.buf[:i], []byte{'\r'}))
 		s.buf = s.buf[i+1:]
+		from = 0
 	}
-	if len(s.buf) > 1<<20 { // a runaway line is not one we can use
+	if len(s.buf) > sniffEventMost { // a runaway line is not one we can use
 		if s.probe != nil {
 			s.probe.invalid = true
 		}
 		s.buf = nil
-		s.data = nil
+		s.data, s.end = nil, jsonEnd{}
 	}
 }
 
@@ -101,30 +116,94 @@ func (s *usageSniffer) line(line []byte) {
 	}
 	if rest, ok := bytes.CutPrefix(line, []byte("data:")); ok {
 		rest = bytes.TrimPrefix(rest, []byte{' '})
-		if len(s.data)+len(rest)+1 > 1<<20 {
+		if len(s.data)+len(rest)+1 > sniffEventMost {
 			if s.probe != nil {
 				s.probe.invalid = true
 			}
-			s.data = nil // never let an unbounded event accumulate
+			s.data, s.end = nil, jsonEnd{} // never let an unbounded event accumulate
 			return
 		}
-		if len(s.data) > 0 {
+		first := len(s.data) == 0
+		if !first {
 			s.data = append(s.data, '\n')
 		}
 		s.data = append(s.data, rest...)
 		// Relays also send one JSON event per data line without blank separators.
 		// Parse a complete value now, but keep incomplete multiline JSON.
-		if json.Valid(bytes.TrimSpace(s.data)) {
+		if s.dataWhole(first) {
 			s.flushEvent()
 		}
 	}
 }
 
+// dataWhole says whether the event's data lines so far are one whole JSON
+// value. A first line is asked as it is. From the second on, json.Valid is
+// asked only once the lines may hold one (jsonEnd): asked on every line, it
+// read an event sent over many lines from its start each time, which on an
+// event of megabytes is quadratic (#5505).
+func (s *usageSniffer) dataWhole(first bool) bool {
+	if first {
+		return json.Valid(bytes.TrimSpace(s.data))
+	}
+	s.end.feed(s.data[s.end.fed:])
+	s.end.fed = len(s.data)
+	if !s.end.may() {
+		return false
+	}
+	if json.Valid(bytes.TrimSpace(s.data)) {
+		return true
+	}
+	s.end.bad = true
+	return false
+}
+
+// jsonEnd follows an event's data lines as they come, for dataWhole: the
+// brackets they opened outside strings and not closed yet.
+type jsonEnd struct {
+	fed      int // bytes of the event's data read
+	open     int
+	some     bool // a byte other than white space
+	str, esc bool // in a string; after its backslash
+	// bad: the lines closed what they opened and were not one value, and
+	// nothing after makes them one
+	bad bool
+}
+
+func (j *jsonEnd) feed(b []byte) {
+	for _, c := range b {
+		switch {
+		case j.esc:
+			j.esc = false
+		case j.str:
+			switch c {
+			case '\\':
+				j.esc = true
+			case '"':
+				j.str = false
+			}
+		case c == '"':
+			j.str, j.some = true, true
+		case c == '{' || c == '[':
+			j.open++
+			j.some = true
+		case c == '}' || c == ']':
+			j.open--
+			j.some = true
+		case c != ' ' && c != '\t' && c != '\n' && c != '\r':
+			j.some = true
+		}
+	}
+}
+
+// may says whether the data may be one whole value now
+func (j *jsonEnd) may() bool { return !j.bad && j.some && !j.str && j.open <= 0 }
+
 func (s *usageSniffer) flushEvent() {
 	if len(s.data) > 0 {
 		s.parse(bytes.TrimSpace(s.data))
-		s.data = nil
 	}
+	s.data = nil
+	s.end = jsonEnd{}
 }
 
 func (s *usageSniffer) parse(b []byte) {
@@ -161,6 +240,22 @@ func (s *usageSniffer) parse(b []byte) {
 			s.u.ErrType = provider.ErrorType(body)
 			if body != nil {
 				s.failedNamed = namedStatus(body)
+			}
+			if ev := string(b); s.failedNamed == 0 && !magpieSaid(ev) {
+				// else the status its code and words stand for, as the
+				// hold reads the frame held and a decoder reads it
+				// translated (eventStatus): a rate_limit_exceeded
+				// relayed on the last try was booked 200 (#9464). Only
+				// a rate limit or a server's failure, as textStatus
+				// reads words: a 4xx read from words ("invalid") would
+				// book a server_error as the request's fault, and its
+				// account would not rest; a request too long reads as
+				// one. Words magpie wrote name none, as namedStatusOf
+				// says (#4855): a peer's loop guard quotes the looped
+				// text, which may say "rate limit"
+				if st := eventStatus(ev); st == http.StatusTooManyRequests || st >= 500 {
+					s.failedNamed = st
+				}
 			}
 		}
 	}
