@@ -410,7 +410,7 @@ type stateJSON struct {
 	// from saving its files (a ~/.config sudo left root's), which the
 	// window offers to make theirs again; "" when magpie can save
 	ConfigBlocked string            `json:"configBlocked,omitempty"`
-	Settings      settings.Settings `json:"settings"`
+	Settings      stateSettingsJSON `json:"settings"`
 	// GatewayMode is whether magpie web's own page is in gateway mode as
 	// this read finds it (stateGatewayMode); nil for the app's windows and
 	// a page another magpie serves
@@ -4287,6 +4287,20 @@ func held(h http.Handler) http.Handler {
 	})
 }
 
+// stateSettingsJSON is the settings the state carries: the settings
+// themselves and how the agents' lists name models now, as the server says
+// it (provider.SuffixMode), and the mode under the page's two over it
+// (provider.SuffixModeBaseOf). The page reads the mode out of the state's
+// settings (app.js: suffixMode(s = state.settings)), and the settings the
+// state carries are what it reads there: a state read replaces the page's
+// copy of them, so a mode only the settings read carries is lost as soon
+// as the state comes in.
+type stateSettingsJSON struct {
+	settings.Settings
+	SuffixMode     string `json:"suffixMode"`
+	SuffixModeBase string `json:"suffixModeBase"`
+}
+
 // stateSettings is s without the credentials Settings' own read keeps on
 // disk (settingsState), for /api/state, which is polled, and the start's
 // read of the last one (lastKnown), which puts today's settings in it
@@ -4332,14 +4346,18 @@ func withLinked(s *stateJSON, l agent.Linked) {
 }
 
 func state() stateJSON {
-	s := stateJSON{Agents: []agentJSON{}, Profiles: []profileJSON{}, Catalog: catalog.Source(), Settings: settings.Shared()} // only encoded, never changed
-	s.Settings = stateSettings(s.Settings)
+	s := stateJSON{Agents: []agentJSON{}, Profiles: []profileJSON{}, Catalog: catalog.Source(), Settings: stateSettingsJSON{Settings: settings.Shared()}} // only encoded, never changed
+	s.Settings.Settings = stateSettings(s.Settings.Settings)
+	// how the agents' lists name models now, as the server says it: the
+	// page reads the mode out of the settings here
+	s.Settings.SuffixMode = provider.SuffixModeOf(s.Settings.Settings)
+	s.Settings.SuffixModeBase = provider.SuffixModeBaseOf(s.Settings.Settings)
 	s.JSRoutings = middleware.Routings()
 	// state() is asked for after nearly every click, so the rate — a
 	// network fetch once every TTL — is only worth its rare latency when
 	// cny is actually chosen; usd never looks at it
 	if s.Settings.Currency != "usd" {
-		s.FX = costFX(s.Settings)
+		s.FX = costFX(s.Settings.Settings)
 	}
 	s.Unlisted = unlistedModels()
 	s.KeptToAgent = keptModels()

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/steady"
 )
@@ -82,7 +83,7 @@ func keepState(s stateJSON) {
 func keptFile(s stateJSON) stateFile {
 	// kept as it is sent, each option list once
 	s = shareOptions(s)
-	s.Settings = settings.Settings{}
+	s.Settings = stateSettingsJSON{}
 	// and what is told once: a notice, a file recovered after a crash
 	s.Notice, s.Connected, s.Recovered = "", nil, nil
 	// and what was on its way then (#8562)
@@ -132,7 +133,11 @@ func lastKnown() (stateJSON, bool) {
 	if len(b) == 0 || json.Unmarshal(b, &f) != nil || f.Version != Version || f.State.Agents == nil {
 		return stateJSON{}, false
 	}
-	f.State.Settings = stateSettings(settings.Load())
+	f.State.Settings = stateSettingsJSON{Settings: stateSettings(settings.Load())}
+	// how the agents' lists name models now, as the server says it: the
+	// page reads the mode out of the settings the last state carries
+	f.State.Settings.SuffixMode = provider.SuffixModeOf(f.State.Settings.Settings)
+	f.State.Settings.SuffixModeBase = provider.SuffixModeBaseOf(f.State.Settings.Settings)
 	f.State.Last = true
 	return f.State, true
 }
