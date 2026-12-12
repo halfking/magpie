@@ -148,7 +148,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await set.waitFor();
       assert.equal((await set.locator("b").textContent()).trim(), w.setting);
       assert.deepEqual((await set.locator(".segs .opt").allTextContents()).map((s) => s.trim()), [w.off, w.own, w.on]);
-      assert.equal((await set.locator(".opt.on").textContent()).trim(), w.on);
+      // none of the three is lit: the provider is before the name
+      // (provider.SuffixFirst, this fork's default; docs/fork.md)
+      assert.equal(await set.locator(".opt.on").count(), 0, "none of the three is lit by default");
       assert.ok(await set.evaluate((s) => !!(s.compareDocumentPosition(document.querySelector(".rt-group")) & Node.DOCUMENT_POSITION_PRECEDING)), "the setting is under the groups");
       await card.locator("button", { hasText: w.edit }).click();
       const ed = page.locator(".rt-gedit");
@@ -156,10 +158,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await row.waitFor();
       // not in here: one group's editor has no choices of its own
       assert.equal(await row.locator(".segs").count(), 0, "the group's editor has the setting for every group");
-      assert.equal(await row.locator(".hint").textContent(), w.shows("Fast · routing group") + w.above);
+      assert.equal(await row.locator(".hint").textContent(), w.shows("Routing group · Fast") + w.above);
       // the name typed is the name shown
       await ed.locator("input").first().fill("Fast lane");
-      assert.equal(await row.locator(".hint").textContent(), w.shows("Fast lane · routing group") + w.above);
+      assert.equal(await row.locator(".hint").textContent(), w.shows("Routing group · Fast lane") + w.above);
       // the setting, under the open editor, brought into sight by the wheel
       // first, as a reader would: what is measured is the click alone
       const vp = page.viewportSize();

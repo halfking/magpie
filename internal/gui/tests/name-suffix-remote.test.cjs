@@ -120,7 +120,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await tick.locator("input").isChecked(), false);
         await tick.locator("input").check();
         await names();
-        await says(sfx.locator(".hint"), await tr("Agents’ lists show “{label}”", { label: "Remote magpie › Relay A · DeepSeek Chat" }));
+        // the provider before the model when the mode is the one this fork
+        // has by default ("first"), after it under the three the row offers
+        // (provider.LabelsFor keeps it after the model there)
+        await says(sfx.locator(".hint"), await tr("Agents’ lists show “{label}”", { label: plain ? "DeepSeek Chat · Remote magpie › Relay A" : "Remote magpie › Relay A · DeepSeek Chat" }));
         await sheetDone(page);
         await tick.locator("input").uncheck();
         await names();
