@@ -43,12 +43,12 @@ function serve(lang, posts) {
     const json = (data) => r.fulfill({ json: data });
     if (url.pathname === "/boot.js") return r.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });
     if (url.pathname === "/wails/runtime.js") return r.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
-    if (url.pathname === "/api/state") return json(state);
+    if (url.pathname === "/api/state") return json({ ...state, settings: { ...cur, ...suffixModes(cur) } });
     if (url.pathname === "/api/settings/plain-names") {
       const body = req.postDataJSON();
       posts.push(body);
       cur = setSuffixMode(cur, body.mode);
-      return json(cur);
+      return json({ ...cur, ...suffixModes(cur) });
     }
     if (url.pathname === "/api/settings") return json({ ...cur, ...suffixModes(cur) });
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
