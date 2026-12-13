@@ -176,7 +176,11 @@ run_maestro() {
   rm -f "${marker}"
   "$@" >"${REPORT_ROOT}/${name}.log" 2>&1 &
   local pid=$!
-  ( sleep "${FLOW_TIMEOUT}"; touch "${marker}" 2>/dev/null || true; kill -9 "${pid}" 2>/dev/null || true ) &
+  # 看门狗的 stdout/stderr 要丢掉：它的 sleep 会继承脚本的 stdout，
+  # 脚本只 kill 子 shell 不 kill sleep，那条管道就一直被 sleep 撑着，
+  # 调用方 `run-local.sh ... | tail` 要等满 FLOW_TIMEOUT 才拿到 EOF
+  # （2026-12-13 实测：flow 早已跑完，管道仍挂到超时）
+  ( sleep "${FLOW_TIMEOUT}"; touch "${marker}" 2>/dev/null || true; kill -9 "${pid}" 2>/dev/null || true ) >/dev/null 2>&1 &
   local watchdog=$!
   local rc=0
   wait "${pid}" 2>/dev/null || rc=$?
