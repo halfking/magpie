@@ -1024,6 +1024,22 @@ transaction on a read-only connection; magpie never writes, locks or
 migrates the file. A read that fails (Dim's daemon holding it) is
 "unknown", not "no sessions": the last listing stands, cold, and so does
 each parse (`parseDim` is a grow parser and gives back the last one).
+The listing never adds up every event (seconds a pass, under `mu`, over
+millions of them; yyhhyyyyyy on X). What each line of a session adds
+up to (rows, their `last_sequence`s, bytes, prompts: what the session's
+`rev` is made of) is kept in `dimIdx` ([`dim_index.go`](../../internal/sessions/dim_index.go)),
+and a pass reads `timeline_branches`' heads, which Dim moves in the
+transaction that writes the line, then only the lines whose head moved,
+from their last row counted on (a key range; Dim grows a line's last row
+in place, so that row is read again, and a line gone back is read
+whole). Nothing is read while the database's files stand as they were
+(`dimRevision`, never while a rollback journal is there). More than
+`dimInline` sequences to read (the first pass over a large store) are
+read behind, on a connection of their own and outside `mu`; meanwhile the
+pass lists the last listing's sessions, and those Dim's own
+`timeline_events_users` index has a prompt of, cold, so their parses
+stand. A body Dim rewrites in place without writing its line (an image
+upgrade's migration) keeps its old size until the line is written again.
 Dim sends no session header and no `prompt_cache_key` (its session and
 request ids stay in its own recording), so its requests are matched to
 these sessions by the first prompt typed in the session: every request
@@ -1047,7 +1063,10 @@ source's first prompt, so its requests and its source's name neither
 once both are listed; a member's requests (its task) and Dim's own
 title and suggestion calls are not matched. Read only, no resume or
 delete. Tests: `TestDimSessions`, `TestDimTranscript`,
-`TestDimBusyKeepsLastRead`, `TestDimDir` (rows made from Dim's own
+`TestDimBusyKeepsLastRead`, `TestDimListReadsWhatChanged` (each pass
+equals adding up every event, and reads only what changed),
+`TestDimReadsBehindOutsideMu`, `TestDimScale` (with
+`MAGPIE_DIM_SCALE_HOME`: a generated store's pass times), `TestDimDir` (rows made from Dim's own
 CREATE statements and event types), `TestDimSessionConvIsItsFirstPrompt`
 and the gateway's `TestDimRequestsAreKeyedByTheirFirstPrompt` and
 `TestDimRoutesCarryTheirFirstPrompt` (the rows and requests real dim
@@ -1465,7 +1484,24 @@ offered for a read-only or WSL session, or one with no file or folder. There
 are two kinds:
 
 - **From the file as it is.** oh-my-pi forks a Pi session: `Carry.Command`
-  is `omp --fork <file>` run in the session's folder (#845).
+  is `omp --fork <file>` run in the session's folder (#845). A Claude Code
+  session goes on between plain `claude` and `claude-magpie`
+  ([`carry_claude.go`](../../internal/sessions/carry_claude.go), baranwang
+  on X): both keep the same `~/.claude/projects` file, so the line is the
+  other one's `--resume <id>` in the session's folder. Offered only while
+  magpie's `claude-magpie` launcher is beside the magpie command a
+  terminal runs (`update.Launcher`) and plain claude isn't wired to the
+  gateway itself (`provider.ClaudeThroughMagpie`), checked at most every
+  30s. Listed, it is claude-magpie's carry; `sessions.ClaudeSide` turns a
+  session whose last call through the gateway (the gateway's `Via`) came
+  within 5 minutes of its last turn around: `Resume` is claude-magpie's
+  line and the carry plain claude's. The list, `sessions/one`,
+  `sessions/manage`, `sessions/terminal` (`usage.ClaudeSides`) and the
+  TUI's list turn it the same way. The page names each by its command,
+  under Claude Code's logo. Thinking another model wrote is left to Claude
+  Code (it strips thinking signed by another model and, on a signature
+  refusal, strips it all and retries) and to the gateway
+  (`withoutForeignThinking`).
 - **Converted** (`Carry.Convert`, no command). Claude Code, Codex,
   OpenCode, Grok Build, Pi and omp sessions each go on in any of the other
   five (`convertsTo`; OpenCode, Grok Build, Pi and omp from @Crayon_CN on

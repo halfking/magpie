@@ -2276,6 +2276,7 @@ func Reset() {
 	grokKinds.reset()
 	wslReset()
 	forgetHermesPrints()
+	dimForget()
 	forgetAgySummaries()
 	forgetThere()
 	forgetPIDesktopTitles()
@@ -3378,6 +3379,10 @@ func resumeCommand(distro, agent, id, cwd, path string) string {
 	switch agent {
 	case "claude":
 		run = "claude --resume " + id
+	case ClaudeMagpie:
+		// Claude Code on magpie's gateway, its launcher passing the
+		// arguments on (carry_claude.go)
+		run = ClaudeMagpie + " --resume " + id
 	case "codex":
 		run = "codex resume " + id
 	case "opencode":
