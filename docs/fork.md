@@ -100,6 +100,39 @@ Upstream's own runs are green at `10bcccb5c`. The fork's sync of upstream
 away at the source rather than by a change here. The fork's CI is no longer red
 on that test.
 
+### The red the sync brought in: TestWriterStreamAllocates under -race (2026-12-14)
+
+The sync above also brought a red of upstream's own making, in the job
+`test (ubuntu-latest, race)`:
+
+```
+--- FAIL: TestWriterStreamAllocates (0.56s)
+    writer_alloc_test.go:70: a 1048724-byte stream: 143898168 bytes, 186562 allocations
+    writer_alloc_test.go:72: a 1048724-byte stream allocated 143898168 bytes (137.21×)
+```
+
+The test is upstream's, added in `36f6f507a` ("redact: putting values back in a
+stream copies no event it doesn't hold"); the fork's copy of
+`internal/redact/writer_alloc_test.go` is byte-identical to upstream's. Measured
+on upstream's own tree (`10bcccb5c`, Go 1.26.8 as `go.mod` pins it):
+
+- with `-race`: 136.56×, 140.88×, 140.56× over three runs — the same red, and
+  it does not go away when the test runs alone
+- without `-race`: 8,894,952 bytes for the same 1,048,724-byte stream (8.5×),
+  under the test's 10× bound, passing
+
+So the code allocates under the bound; the race build is what crosses it.
+Upstream's own CI is red on it too (run `49123820482`, head `36f6f507a`), and
+upstream's own issue
+[yetone/magpie#10100](https://github.com/yetone/magpie/issues/10100) is open on
+it; the fork added its CI evidence and the measurements above as a comment there
+rather than opening a second issue.
+
+The fork does not patch it: that would change upstream's test inside the fork.
+`b9b74b255` ("TestMarshalRawAllocatesOnce skips under -race like its sibling")
+is upstream's own shape for a test like this. Until upstream fixes it, the
+fork's CI carries that one red in the race job.
+
 ### Four dead references in upstream's docs
 
 Upstream's `docs/` names four things that are not in the tree. The fork
