@@ -96,3 +96,19 @@ profile，退出时收掉），逐 flow `maestro test --driver-host-port 9222 -e
   CdpClient 默认就连 localhost:9222，不传参数行为不变。
 - 供应商卡的套餐名随账号而异（GLM Coding Max/Lite/Pro…），flow 只断言
   `GLM Coding.*` 前缀，别写死套餐。
+- **网关侧（g1/g2）只能走系统代理**（2026-12-13 实测）：`llm.itestu.cn` 解析到
+  局域网地址 `192.168.31.211`，本机不在那个网段时裸连是连接超时（curl 20s，
+  connect 0s），但**走 macOS 的系统代理**（`scutil --proxy`：127.0.0.1:7891）
+  就是 401/200 —— 网关活着，只是路要走代理。Chrome 默认用系统代理，所以
+  Maestro 的浏览器侧不用额外配；命令行（curl、注册脚本）要自己带
+  `--proxy http://127.0.0.1:7891`。注册脚本的 `_bypass_proxy()` 只绕回环与
+  同网段的 LAN 目标，公网域名不绕——这条是对的，别改。
+- **ZCode 的内置订阅在上游已退役**（`provider.BuiltinRetired`），由插件
+  `@magpie-community/opencode-zcode-auth` 供（`internal/provider/zcode.go`
+  的头注）。插件供的 provider **不再在供应商页作一行出现**（同机同样已登录的
+  WorkBuddy 也不出现），所以 m1 的断言已从「供应商」页的「已登录 ZCode」换到
+  「Agent」页的「ZCode · 已接入 - ZCode 的模型菜单里有 N 个模型」。
+- **m2/m3 需要本机读得到 Start Plan 的额度**：m2 的「5 小时/每周」窗口卡片与
+  m3 的 `zcode/GLM-5.3` 都来自 ZCode 账户的额度与模型表。额度读不到时用量页
+  的卡片会明写「暂时无法读取额度」，网关页的模型表里也只有 codex/* 的几个。
+  这是账号状态，不是代码缺陷——换一台读得到额度的机器再跑这两条。
