@@ -63,6 +63,51 @@ answers every turn with a 502. Upstream's proxied drift has no such line.
 - [`tests/maestro/`](../tests/maestro/) — the Maestro flows that drive both
   ends of it (the gateway and this magpie), and how to run them locally.
 
+## What is upstream's to fix
+
+### The one red in this fork's CI (2026-12-13)
+
+`TestReadingKeepsARefusalsRest` (`internal/gateway/rest_resets_read_test.go`)
+is red in this fork's CI, in the job `test (macos-latest, gateway)`:
+
+```
+--- FAIL: TestReadingKeepsARefusalsRest (10.05s)
+    rest_resets_read_test.go:124: the reading that found the window less than full told no renewal
+```
+
+It is not this fork's. Upstream's own run 48980168116 (head 3e5d6c017,
+2026-12-12) fails the same test in the same job with the same message, and
+upstream tracks it in [yetone/magpie#9470](https://github.com/yetone/magpie/issues/9470).
+The fork's `rest_resets_read_test.go` is byte-identical to upstream's, and the
+fork's only non-test change in `internal/gateway` is `codex_desktop.go`'s
+catalog marshal, nowhere near the reading path.
+
+The fork leaves the test as upstream has it. Fixing it here would change
+upstream's test inside the fork and hide upstream's timing problem: the test
+waits a fixed 10s for a telling the usage-reading loop makes, and the CI runs
+the package in chunks of ~32, one process per core, so a chunk can go past
+10s under three saturated shards. On this machine the test alone passes every
+time (`-count=8`, Go 1.26.8 as `go.mod` pins it), so what separates green
+from red is what the other chunks leave behind. This fork's CI therefore
+stays red on that one test until upstream fixes it.
+
+### Four dead references in upstream's docs
+
+Upstream's `docs/` names four things that are not in the tree. The fork
+carries the corrections, and reports them in
+[yetone/magpie#10020](https://github.com/yetone/magpie/issues/10020):
+
+- `internal/gui/assets/routing.js` (`docs/subsystems/gateway-routing.md:692`)
+  — the Routing page's client is `internal/gui/assets/plugins/routing/client.js`.
+- `internal/gateway/kiro.go` and its `buildKiro`
+  (`docs/subsystems/gateway-routing.md:1001`) — Kiro's built-in was retired in
+  615732af6 (2026-10-17) and the file went with it; the paragraph is rewritten
+  to say the built-in is gone.
+- `webdav_cli.go` at the repository root
+  (`docs/subsystems/sync-backup.md:121`) — it is at `internal/cli/webdav_cli.go`.
+- `plugin.CarriedAuth` (`docs/subsystems/sync-backup.md:767`) — the function
+  is `plugin.AuthEntries`, renamed in 900ae0fa5.
+
 ## What upstream took back
 
 ### The fourth Codex sign-in mode (2026-12-09)
