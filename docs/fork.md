@@ -65,31 +65,40 @@ answers every turn with a 502. Upstream's proxied drift has no such line.
 
 ## What is upstream's to fix
 
-### The one red in this fork's CI (2026-12-13)
+### The one red in this fork's CI — fixed upstream (2026-12-13)
 
 `TestReadingKeepsARefusalsRest` (`internal/gateway/rest_resets_read_test.go`)
-is red in this fork's CI, in the job `test (macos-latest, gateway)`:
+was red in this fork's CI, in the job `test (macos-latest, gateway)`:
 
 ```
 --- FAIL: TestReadingKeepsARefusalsRest (10.05s)
     rest_resets_read_test.go:124: the reading that found the window less than full told no renewal
 ```
 
-It is not this fork's. Upstream's own run 48980168116 (head 3e5d6c017,
-2026-12-12) fails the same test in the same job with the same message, and
+It was not this fork's. Upstream's own run 48980168116 (head 3e5d6c017,
+2026-12-12) failed the same test in the same job with the same message, and
 upstream tracks it in [yetone/magpie#9470](https://github.com/yetone/magpie/issues/9470).
-The fork's `rest_resets_read_test.go` is byte-identical to upstream's, and the
-fork's only non-test change in `internal/gateway` is `codex_desktop.go`'s
+The fork's `rest_resets_read_test.go` was byte-identical to upstream's, and the
+fork's only non-test change in `internal/gateway` was `codex_desktop.go`'s
 catalog marshal, nowhere near the reading path.
 
-The fork leaves the test as upstream has it. Fixing it here would change
-upstream's test inside the fork and hide upstream's timing problem: the test
-waits a fixed 10s for a telling the usage-reading loop makes, and the CI runs
-the package in chunks of ~32, one process per core, so a chunk can go past
-10s under three saturated shards. On this machine the test alone passes every
-time (`-count=8`, Go 1.26.8 as `go.mod` pins it), so what separates green
-from red is what the other chunks leave behind. This fork's CI therefore
-stays red on that one test until upstream fixes it.
+The fork left the test as upstream had it. Fixing it here would have changed
+upstream's test inside the fork and hidden upstream's timing problem. So the
+fork reported it instead — a comment on that issue with the CI evidence
+(2026-12-13) — and upstream fixed it at the source:
+
+- `c28187541` — "gateway tests: waitUsed waits for its own reading, not a value
+  left over (#9470)": the test's `waitUsed` could be answered by an allowance an
+  earlier test left read for `me@example.com`, so it went on with a telling
+  that was not its own, and that telling was then weighed against the earlier
+  test's. It now waits for a reading of its own (`provider.ReadUsageNow`), and
+  the value it waits for is an `atomic.Int64` the reading's goroutine reads.
+- `468cb043a` — the wait helper beside it, in the shared lessons.
+
+Upstream's own runs are green at `10bcccb5c`. The fork's sync of upstream
+(merge `3ab3b5caa`, upstream `10bcccb5c`) brought that fix in, so the red went
+away at the source rather than by a change here. The fork's CI is no longer red
+on that test.
 
 ### Four dead references in upstream's docs
 
