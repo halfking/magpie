@@ -10,6 +10,7 @@ url: ${MAGPIE_URL}
     timeout: 30000
 - tapOn: '网关'
 - extendedWaitUntil:
+    # 密钥行同样要局域网共享开着才在页上（gwKeysShown()），前置见 README
     visible: '211-gateway'
     timeout: 20000
 # 未设额度的限额徽标平时折叠（.amodels:not(.set) opacity:0），行被指向才显出：

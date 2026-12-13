@@ -31,6 +31,14 @@
    节点要有已登录的 ZCode（accounts discovery 默认开，magpie 自动读 ~/.zcode），
    且 `magpie gateway-key add 211-gateway` 建过共享密钥。
 
+   **「局域网共享」要开着**（`magpie lan on`，网关随之绑到 0.0.0.0）：
+   网关页的「网关密钥」一栏只在局域网共享开着、或设置里列了网页时才出现
+   （`gateway/client.js` 的 `gwKeysShown()`：读 `providers.gateway.lan` 或
+   `prefs.corsOrigins`）。不开时页上只有一段说明——「网关密钥给其他电脑……
+   它们在这里添加一次」，密钥列表不渲染，m3/m5 的 `211-gateway` 断言必然红。
+   2026-12-13 实测：关着时 3 个 flow 全红（m1/m2 红在别处），开着并把网关
+   绑到 0.0.0.0 后 `211-gateway` 与 `Magpie` 两行都在页上，断言通过。
+
 2. **自动注册**：跑
    [scripts/gateway-register/magpie_gateway_register.py](../../scripts/gateway-register/magpie_gateway_register.py)
    的 `all`（新 provider 首次注册后，网关要

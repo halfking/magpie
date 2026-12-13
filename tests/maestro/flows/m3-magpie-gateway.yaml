@@ -14,7 +14,8 @@ url: ${MAGPIE_URL}
     visible: '运行中.*'
     timeout: 20000
 - extendedWaitUntil:
-    # 为本测试实例建的共享密钥名
+    # 为本测试实例建的共享密钥名。「网关密钥」一栏只在局域网共享开着时渲染
+    # （gwKeysShown()），前置见 README：magpie lan on 且网关绑 0.0.0.0
     visible: '211-gateway'
     timeout: 10000
 - extendedWaitUntil:
