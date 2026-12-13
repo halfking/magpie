@@ -79,6 +79,17 @@ profile，退出时收掉），逐 flow `maestro test --driver-host-port 9222 -e
 - Maestro CLI **没有 `--timeout`**，`tapOn`/`inputText`/`launchApp` 在 CDP 卡死时
   会一直等。run-local.sh 给每个 flow 加了看门狗（`MAESTRO_FLOW_TIMEOUT`，默认
   600 秒）：超时记 FAIL 并继续下一个 flow，不让整套卡住没有结论。
+- **看门狗的 sleep 会撑住脚本的 stdout**（2026-12-13 实测）：脚本只 kill 看门狗的
+  子 shell、没 kill 它的 `sleep`，那个 `sleep` 继承着脚本的 stdout 管道，于是调用方
+  `run-local.sh ... | tail` 要等满 `MAESTRO_FLOW_TIMEOUT` 才拿到 EOF——flow 早就跑完，
+  管道还在挂。已在 run-local.sh 里把看门狗的 stdout/stderr 丢到 /dev/null 修掉。
+- **Maestro 的文本匹配是全量匹配，不是子串匹配**：页上的占位符是「查找模型…」
+  （带省略号），`tapOn: '查找模型'` 匹配不上，报 “Element not found: Text matching
+  regex: 查找模型”。**定位随语言变的元素一律用 id**（网关页的模型搜索框是
+  `#findModel`），别用中文文案去撞。
+- **网关页的模型表很长**（开着 zcode 与 zai-coding-plan 两个供应商时有 66 行），按名字
+  排，`zcode/*` 排在 `kaixuan/*`、`zai-coding-plan/*` 之后，在折线以下——Maestro 的
+  `visible` 要元素**在屏上**，不是只在 DOM 里。m3 用页上自己的搜索框把它筛出来再断言。
 - `.env.local` 被 run-local.sh **bash source** 读入：写 shell 语法 `KEY="value"`，
   别照 env.yaml 的 `KEY: "value"` YAML 形状抄（source 会报 command not found）。
 - magpie web 的导航是 `data-view` 属性的单页切换，没有 URL 路由：flow 里用

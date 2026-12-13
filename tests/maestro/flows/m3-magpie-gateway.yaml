@@ -18,8 +18,16 @@ url: ${MAGPIE_URL}
     # （gwKeysShown()），前置见 README：magpie lan on 且网关绑 0.0.0.0
     visible: '211-gateway'
     timeout: 10000
+- tapOn:
+    # 页上的搜索框（#findModel，占位符是本地化的「查找模型…」）。用 id 定位：
+    # 文案随语言变，id 不变
+    id: 'findModel'
+- inputText: 'zcode/GLM-5.3'
 - extendedWaitUntil:
-    # 独有模型以 provider/model 形式挂在网关页的模型列表里
+    # 独有模型以 provider/model 形式挂在网关页的模型列表里。列表按名字排，
+    # zcode/* 在 kaixuan/*、zai-coding-plan/* 之后（开着 zcode 与 zai-coding-plan
+    # 两个供应商时，模型表有 60 多行），zcode/GLM-5.3 在折线以下——Maestro 的
+    # visible 要元素在屏上，不是只在 DOM 里 ⇒ 用页上自己的搜索框筛出它
     visible: 'zcode/GLM-5.3'
-    timeout: 10000
+    timeout: 20000
 - takeScreenshot: m3-gateway
