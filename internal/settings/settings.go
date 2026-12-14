@@ -297,6 +297,14 @@ type Settings struct {
 	// "@"+id anywhere (Proxy, PluginProxy, a provider's, a key's, an
 	// account's) uses one. This computer's own (KeepOwn).
 	Proxies []NamedProxy `json:"proxies,omitempty"`
+	// UpstreamFilterDomains are the upstream gateway domains/hosts whose
+	// models should be filtered when this magpie serves as a provider to
+	// prevent circular references. When this magpie is registered as a
+	// provider to an upstream gateway (e.g., llm.itestu.cn), models
+	// originating from that gateway will not be exposed in /v1/models.
+	// Example: ["llm.itestu.cn", "llm.kxpms.cn", "192.168.31.211"]
+	// This computer's own (KeepOwn).
+	UpstreamFilterDomains []string `json:"upstreamFilterDomains,omitempty"`
 	// ProxyNames remembers each saved proxy's name by id, so a choice that
 	// outlives its proxy can still say which one it was. This computer's own.
 	ProxyNames map[string]string `json:"proxyNames,omitempty"`
@@ -2464,6 +2472,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.GPURendering = cur.GPURendering
 	s.DockNever, s.DockSettled, s.OpenInTray = cur.DockNever, cur.DockSettled, cur.OpenInTray
 	s.ProxyCustom, s.Proxies, s.ProxyNames = cur.ProxyCustom, cur.Proxies, cur.ProxyNames
+	s.UpstreamFilterDomains = cur.UpstreamFilterDomains // this fork's: the upstream gateways' models are filtered out
 	s.PluginProxy, s.PluginProxyCustom = cur.PluginProxy, cur.PluginProxyCustom
 	s.UpdateProxy, s.UpdateProxyCustom = cur.UpdateProxy, cur.UpdateProxyCustom
 	s.UpdateSource = cur.UpdateSource

@@ -431,6 +431,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.PluginProxyCustom = cur.PluginProxyCustom // and plugin downloads' from theirs
 	in.UpdateProxyCustom = cur.UpdateProxyCustom // and updates'
 	in.ProxyNames = cur.ProxyNames
+	in.UpstreamFilterDomains = cur.UpstreamFilterDomains // this fork's: the upstream gateways' models are filtered out
 	in.Proxies = cur.Proxies                           // set on its own (proxies), the password never sent to the page
 	in.RequestArchive = cur.RequestArchive             // the Gateway page's, set on its own
 	in.RequestArchiveMaxMB = cur.RequestArchiveMaxMB   // in settings.json only

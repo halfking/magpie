@@ -858,7 +858,13 @@ type Server struct {
 func New() *Server {
 	redact.SetKeyPath(filepath.Join(settings.Dir(), "redact.key"))
 	redact.SetSentPath(filepath.Join(settings.Dir(), "redact-sent"))
-	s := &Server{
+
+	// Sync upstream filter domains from settings to provider package
+	// to prevent circular references when magpie serves as a provider
+	s := settings.Load()
+	provider.SetUpstreamFilterDomains(s.UpstreamFilterDomains)
+
+	server := &Server{
 		// a request counted against a MaxRPM waits for room in its minute
 		// first (rpm.go); the ChatGPT backend is spoken to over HTTP/1.1
 		// (netproxy.HTTP1, which provider/codex_http1.go sets); a vendor's
@@ -873,8 +879,8 @@ func New() *Server {
 		debug:         os.Getenv("MAGPIE_DEBUG") != "",
 		sightFile:     sightsPath(),
 	}
-	s.loadSights()
-	return s
+	server.loadSights()
+	return server
 }
 
 // Recent lists the last calls, newest first.
@@ -2583,6 +2589,11 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 			// on its own key too (#8838)
 			cursorRuntime := cursorUA(r.Header.Get("User-Agent"))
 			for i, e := range rows {
+				// Filter out models from upstream gateways when serving
+				// as a provider to prevent circular references
+				if magpie && provider.IsFromFilteredUpstream(e.ID) {
+					continue
+				}
 				if agent == "cindy" {
 					e.Efforts = cindyLevels(e.Efforts)
 				}

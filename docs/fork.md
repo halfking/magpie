@@ -38,6 +38,27 @@ read replaces the page's copy of the settings, so a mode only the
 settings read carries is lost as soon as the state comes in: the page
 fell back to the provider before the name, whatever the user chose.
 
+### The upstream gateways' models are filtered out of this one's list
+
+When this magpie is registered as a provider to an upstream gateway (say
+`llm.itestu.cn`), the models it serves back would otherwise include the ones
+that gateway itself gave it, so the two would see each other in a circle.
+The setting `upstreamFilterDomains` names the upstream gateways to keep out
+of this one's own model list:
+
+```json
+{"upstreamFilterDomains": ["llm.itestu.cn", "llm.kxpms.cn", "192.168.31.211"]}
+```
+
+A name is matched as a substring of the provider's address, so
+`192.168.31.211` covers `192.168.31.211:3425` too. Only Remote magpie
+providers are looked at, and nothing is filtered until a name is set. The
+list is this computer's own: a sync or a restored backup never brings it
+from another.
+
+The models it hides are the ones in `/v1/models` when this magpie serves as
+a provider, so the filtering happens where the list is written.
+
 ### The proxied drift says respect_system_proxy
 
 When Codex talks to magpie through a proxy that cannot reach this
