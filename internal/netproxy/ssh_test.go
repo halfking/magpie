@@ -234,3 +234,25 @@ func TestSSHSecretsStayHome(t *testing.T) {
 		t.Fatalf("a sync without keys lost them: %+v", merged)
 	}
 }
+
+// A server that lets magpie log in but won't forward answers the local
+// SOCKS end "not allowed by ruleset", whether it refuses the channel
+// (OpenSSH with AllowTcpForwarding no) or hangs up on it (macOS 27's
+// sshd): both are said as a server that won't forward, never as a
+// general failure.
+func TestSSHProxyThatWontForwardSaysSo(t *testing.T) {
+	for _, how := range []string{"prohibit", "hangup"} {
+		t.Run(how, func(t *testing.T) {
+			clearProxyEnv(t)
+			srv := sshtest.Start(t, sshtest.Options{User: "root", Pass: "pw", Forward: how})
+			saveProxies(t, settings.NamedProxy{ID: "px" + how, Name: "VPS", URL: srv.URL, User: "root", Pass: "pw"})
+			_, err := sshVia(t, "@px"+how, "http://vendor.example/x")
+			if err == nil {
+				t.Fatal("a server that won't forward carried the request")
+			}
+			if !strings.Contains(err.Error(), "not allowed by ruleset") {
+				t.Fatalf("through a server that won't forward: %v; want the SOCKS reply for a refused forward", err)
+			}
+		})
+	}
+}

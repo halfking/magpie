@@ -466,6 +466,15 @@ func (t *sshTunnel) drop(c *ssh.Client) {
 	c.Close()
 }
 
+// hungUpForward is a forward the SSH server never answered: the channel
+// open ended with the connection gone. x/crypto answers that with
+// io.EOF since v0.59.0 (it said "unexpected packet in response to channel
+// open" before).
+type hungUpForward struct{ err error }
+
+func (e *hungUpForward) Error() string { return e.err.Error() }
+func (e *hungUpForward) Unwrap() error { return e.err }
+
 // dial opens addr through the SSH server, logging in again once when the
 // connection it had turned out to be gone.
 func (t *sshTunnel) dial(ctx context.Context, addr string) (net.Conn, error) {
@@ -482,7 +491,11 @@ func (t *sshTunnel) dial(ctx context.Context, addr string) (net.Conn, error) {
 	if c, err = t.conn(ctx); err != nil {
 		return nil, err
 	}
-	return c.DialContext(ctx, "tcp", addr)
+	up, err = c.DialContext(ctx, "tcp", addr)
+	if err != nil && ctx.Err() == nil && errors.Is(err, io.EOF) {
+		err = &hungUpForward{err}
+	}
+	return up, err
 }
 
 // serve is one SOCKS5 client of the tunnel: its login checked, then one
@@ -564,13 +577,14 @@ func (t *sshTunnel) serve(c net.Conn) {
 	cancel()
 	if err != nil {
 		var open *ssh.OpenChannelError
+		var hung *hungUpForward
 		code := byte(1)
 		if errors.As(err, &open) {
 			code = 5
 			if open.Reason == ssh.Prohibited {
 				code = 2
 			}
-		} else if strings.Contains(err.Error(), "in response to channel open") {
+		} else if errors.As(err, &hung) || strings.Contains(err.Error(), "in response to channel open") {
 			// the server hung up on the forward, as macOS 27's sshd
 			// does: it won't forward, like a refusal
 			code = 2
