@@ -103,6 +103,32 @@ type sseWriter struct {
 	f     http.Flusher
 	begun bool
 	wrote time.Time // when the client was last written to
+	// member is the memberWriter beneath w, nil when there is none; an
+	// encoder names its model as it would (modelName)
+	member *memberWriter
+}
+
+// modelName is the model a stream's event names: the name the
+// memberWriter beneath would put in its place, so it finds nothing to
+// change. Renaming an event is a copy of it, and Chat and Gemini name
+// their model in every event of a reply.
+func (s *sseWriter) modelName(model string) string {
+	if s.member != nil {
+		// the event goes next: the stream's start tells the writer it
+		// is one, which the first event's name waits for
+		s.begin()
+		if t := s.member.streamName(); t != "" {
+			return t
+		}
+	}
+	return model
+}
+
+// memberWriterOf is the memberWriter a request's reply is written through, nil
+// when there is none.
+func memberWriterOf(r *http.Request) *memberWriter {
+	m, _ := r.Context().Value(memberKey{}).(*memberWriter)
+	return m
 }
 
 func newSSEWriter(w http.ResponseWriter) *sseWriter {
@@ -155,8 +181,14 @@ func (s *sseWriter) comment(text string) {
 
 // event writes one event; a JSON-marshallable value or a raw string.
 func (s *sseWriter) event(name string, v any) {
+	s.raw(sseBytes(name, v))
+}
+
+// raw writes one event as sseBytes makes it: its lines and the blank
+// line after.
+func (s *sseWriter) raw(b []byte) {
 	s.begin()
-	s.w.Write(sseBytes(name, v))
+	s.w.Write(b)
 	s.flush()
 	s.wrote = time.Now()
 }

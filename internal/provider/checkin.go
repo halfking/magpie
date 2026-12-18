@@ -96,9 +96,14 @@ func (c checkiner) checkinNow(ctx context.Context, soon bool) []WorkBuddyCheckin
 	// and an account the user left out is not asked at all, by the loop
 	// or a press (#1902)
 	off := checkinOff()
+	// nor, by Check in all, what the user left out of it (#9907)
+	allOut, keysOut := checkinAllOut(ctx, c.by)
 	gate := checkinGate(now, c.by)
 	for _, a := range c.accounts() {
 		if !a.On || a.key == "" || asked[a.key] || !c.reaches(a.key, off) {
+			continue
+		}
+		if c.only == "" && (allOut || keysOut[a.key]) {
 			continue
 		}
 		// nor, by the loop, one whose provider is switched off or removed
@@ -166,6 +171,10 @@ func (c checkiner) checkinNow(ctx context.Context, soon bool) []WorkBuddyCheckin
 		// global proxy was refused there (#2777)
 		r := a.do(ViaLogin(ctx, a.provider, a.User))
 		r.Day, r.At = day, now
+		// and how the days before ended, kept for the card's week
+		if seen {
+			r.Past = prev.pastBefore(day)
+		}
 		if r.Offline && seen && prev.Day == day && prev.Offline {
 			r.Tries = prev.Tries + 1
 		}
