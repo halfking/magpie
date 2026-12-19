@@ -154,6 +154,10 @@ type modelJSON struct {
 	// RemoteList says the list price is what the other magpie counts the
 	// model at, as its list told (a Remote magpie's), not models.dev's
 	RemoteList bool `json:"remoteList,omitempty"`
+	// PeakHours, for a list price with peak hours, says whether now is in
+	// them and when that next changes, holidays counted here so the GUI
+	// needs no holiday table (yapechan on Discord)
+	PeakHours *peakHoursJSON `json:"peakHours,omitempty"`
 	// ListedOutput is its reply limit before the user's Max output: its
 	// vendor's list's, else models.dev's, within Listed; Model settings'
 	// Max output shows it when none is set (sayagoodbyeplz on Discord)
@@ -572,6 +576,9 @@ type providerJSON struct {
 	// ConnectAgents: a Remote magpie whose connected agents are
 	// connected here too, those installed here (agent.ConnectsAgents)
 	ConnectAgents bool `json:"connectAgents,omitempty"`
+	// ReportAgents: a Remote magpie told this computer's agents, for its
+	// Agents page (agent.ReportsAgents)
+	ReportAgents bool `json:"reportAgents,omitempty"`
 	// RemoteUpdate: a Remote magpie's word on its last ask to follow
 	// this magpie's version (remoteUpdateNote)
 	RemoteUpdate *remoteUpdateJSON `json:"remoteUpdate,omitempty"`
@@ -1449,7 +1456,9 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 	if site := provider.StepFunSite(p); site != "" {
 		out.StepPlan = &stepPlanJSON{site, provider.StepFunSignedIn(p.ID), provider.StepFunSignInURL(site), provider.StepFunBookmarklet(), false, provider.StepPlanByKey(p)}
 	}
-	if provider.QianwenPlan(p) {
+	// Alibaba Cloud's plan in Beijing given its account's access key is
+	// read with that (alibaba_usage.go): no sign-in to offer
+	if provider.QianwenPlan(p) && !provider.QianwenByAccessKey(p) {
 		out.QianwenPlan = &qianwenPlanJSON{provider.QianwenSignedIn(p.ID), provider.QianwenAccount(p.ID)}
 	}
 	if provider.OpenCodeAccountFor(p) {
@@ -1648,6 +1657,14 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		loadSpan = func(string) (provider.LoadSpan, bool) { return provider.LoadSpan{}, false }
 	}
 	// the names the agents' lists show, counted once for the list (Twin)
+	// each kind of peak hours' state, worked out once for the list
+	peakKinds := map[catalog.Peak]*peakHoursJSON{}
+	peaksNow := func(k catalog.Peak) *peakHoursJSON {
+		if peakKinds[k] == nil {
+			peakKinds[k] = peakHoursAt(k, peakClock())
+		}
+		return peakKinds[k]
+	}
 	listedNames := sync.OnceValue(func() map[string]provider.NameCount { return provider.NamesListed("") })
 	named := func(m catalog.Model, on bool) modelJSON {
 		ref := p.ID + "/" + m.ID
@@ -1773,6 +1790,9 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 			}
 		} else if pr, ok := provider.SamePriceIn(held, p.ID, m.ID); ok {
 			j.List = &pr // the model it is the same as, beside it (#2344)
+		}
+		if j.List != nil && j.List.Peak != "" {
+			j.PeakHours = peaksNow(j.List.Peak)
 		}
 		if len(j.Efforts) == 0 {
 			j.Efforts, j.Given = provider.Levels, true
@@ -2149,6 +2169,7 @@ func providersState() providersJSON {
 	have := map[string]bool{}
 	var remoteMCP map[string]bool // read once, at the first Remote magpie
 	var connects map[string]bool  // the same
+	var reports map[string]bool   // the same
 	all := provider.All()
 	// both lists made once at their size: each grown by append was 6 MB of
 	// what forty polls of the Providers page allocated with real accounts
@@ -2171,6 +2192,10 @@ func providersState() providersJSON {
 				connects = agent.ConnectsAgents()
 			}
 			info.ConnectAgents = connects[p.ID]
+			if reports == nil {
+				reports = agent.ReportsAgents()
+			}
+			info.ReportAgents = reports[p.ID]
 			info.RemoteUpdate = remoteUpdateNote(p.ID, time.Now())
 		}
 		s.Providers = append(s.Providers, info)
@@ -2723,6 +2748,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// connects here the agents it has connected
 			// (agent.SetConnectAgents)
 			ConnectAgents *bool `json:"connectAgents"`
+			// ReportAgents, on a Remote magpie, is the switch that tells
+			// it this computer's agents (agent.SetReportAgents)
+			ReportAgents *bool `json:"reportAgents"`
 			// CopyOf, with New, is the provider the new one is a copy of
 			// (#268): its key and what else the form doesn't carry are
 			// taken from it when left out
@@ -3727,6 +3755,14 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				if p, err := provider.Find(in.ID); err == nil && p.IsRemoteMagpie() && agent.ConnectsAgents()[in.ID] != *req.ConnectAgents {
 					agent.SetConnectAgents(in.ID, *req.ConnectAgents)
 					if *req.ConnectAgents {
+						go agent.FollowRemotePicks(context.Background())
+					}
+				}
+			}
+			if req.ReportAgents != nil {
+				if p, err := provider.Find(in.ID); err == nil && p.IsRemoteMagpie() && agent.ReportsAgents()[in.ID] != *req.ReportAgents {
+					agent.SetReportAgents(in.ID, *req.ReportAgents)
+					if *req.ReportAgents {
 						go agent.FollowRemotePicks(context.Background())
 					}
 				}
@@ -5095,18 +5131,28 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		provider.CancelMistralSignIn(r.PathValue("id"))
 		rw.WriteHeader(http.StatusNoContent)
 	})
-	// the Qwen AI platform's Token Plan windows: a sign-in to the
-	// platform, approved in the user's browser, the provider's own
-	qianwenOf := func(rw http.ResponseWriter, r *http.Request) (string, bool) {
+	// the Qwen AI platform's Token Plan windows (Alibaba Cloud Bailian's
+	// in Beijing too): a sign-in to the platform, approved in the user's
+	// browser, the provider's own, or a key's own with ?ref= its id; none
+	// for a Beijing plan given its account's access key, read with that
+	qianwenOf := func(rw http.ResponseWriter, r *http.Request, ref string) (string, bool) {
 		p, err := provider.Find(r.PathValue("id"))
-		if err != nil || !provider.QianwenPlan(*p) {
+		if err != nil || !provider.QianwenPlan(*p) || provider.QianwenByAccessKey(*p) {
 			http.NotFound(rw, r)
 			return "", false
 		}
-		return p.ID, true
+		if ref = cmp.Or(ref, r.URL.Query().Get("ref")); ref == "" {
+			return p.ID, true
+		}
+		entry, err := provider.QianwenKeyEntry(p.ID, ref)
+		if err != nil {
+			http.Error(rw, err.Error(), http.StatusNotFound)
+			return "", false
+		}
+		return entry, true
 	}
 	mux.HandleFunc("POST /api/qianwen/{id}/signin", func(rw http.ResponseWriter, r *http.Request) {
-		id, ok := qianwenOf(rw, r)
+		id, ok := qianwenOf(rw, r, "")
 		if !ok {
 			return
 		}
@@ -5122,7 +5168,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		}{u})
 	})
 	mux.HandleFunc("GET /api/qianwen/{id}/signin", func(rw http.ResponseWriter, r *http.Request) {
-		id, ok := qianwenOf(rw, r)
+		id, ok := qianwenOf(rw, r, "")
 		if !ok {
 			return
 		}
@@ -5133,7 +5179,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		}{state, why})
 	})
 	mux.HandleFunc("POST /api/qianwen/{id}/signin/cancel", func(rw http.ResponseWriter, r *http.Request) {
-		id, ok := qianwenOf(rw, r)
+		id, ok := qianwenOf(rw, r, "")
 		if !ok {
 			return
 		}
@@ -5141,7 +5187,13 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		rw.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /api/qianwen/{id}/signout", func(rw http.ResponseWriter, r *http.Request) {
-		id, ok := qianwenOf(rw, r)
+		// a key's ref in the body, as qianfan/{id}/signout takes it
+		var in struct{ Ref string }
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&in); err != nil && err != io.EOF {
+			fail(rw, err)
+			return
+		}
+		id, ok := qianwenOf(rw, r, in.Ref)
 		if !ok {
 			return
 		}
@@ -5670,4 +5722,29 @@ func retryRulesOf(count *int, retry, pass *string, old *provider.Provider) (*int
 		p = strings.TrimSpace(*pass)
 	}
 	return c, r, p
+}
+
+// peakHoursJSON is a model's peak hours as the GUI shows them: whether now
+// is in them, the next times that changes (Unix ms; a list drawn later, or
+// kept from before, counts the ones gone by), and a weekday's hours, in
+// UTC, for the GUI to give in the user's own time.
+type peakHoursJSON struct {
+	Now     bool     `json:"now"`
+	Changes []int64  `json:"changes,omitempty"`
+	Hours   [][2]int `json:"hours"`
+}
+
+// peakClock is the clock the peak hours are read at, held by a test.
+var peakClock = time.Now
+
+// peakChanges is how many changes the GUI is given: two weekdays' worth,
+// so a list kept for a day still says the next one.
+const peakChanges = 8
+
+func peakHoursAt(k catalog.Peak, now time.Time) *peakHoursJSON {
+	j := &peakHoursJSON{Now: k.At(now), Hours: k.Hours()}
+	for _, c := range k.Changes(now, peakChanges) {
+		j.Changes = append(j.Changes, c.UnixMilli())
+	}
+	return j
 }

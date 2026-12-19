@@ -1,3 +1,31 @@
+# Theme switch in one frame
+
+`theme-one-frame.test.cjs` checks that a change of theme reaches every
+region in the same frame (chen on Discord: the top bar and the sidebar
+around Settings' own pages came tenths of a second after the rest). On
+Settings › General with the sidebar shown, light to dark and back, then
+the system's appearance changing under "System", every shown element has
+its final background, text and border colour in the first frame that
+changed (Chromium gets one more for a system change: it can draw a frame
+of it before the page is told); the sidebar, the top bar and Settings'
+head are among what changed, and a hover's own transition is still there
+after. Chromium and WebKit; `MAGPIE_ASSETS` selects older assets to see it
+fail, `BROWSER` narrows a run.
+
+`theme-fade.test.cjs` checks that a change of theme fades the old look
+into the new as one picture (chen on Discord: a hard flip). A theme picked
+on Settings starts one view transition whose old and new pictures fade
+over 250ms on cubic-bezier(.23, 1, .32, 1), with every element's own
+transitions held off (`html.theming`) the whole time, Reduce motion
+included. The system's appearance changing under "System" fades too, and
+the old look is never drawn again after the new one (Chromium can draw the
+system's change before it tells the page; that change shows at once). The
+Linux app starts no view transition and has the theme in the click's own
+task; the Mac panel's tint is asked to fade over the same 250ms, and
+Windows' title bar takes the new theme within a second. At 1000px and
+420px, in Chromium and WebKit; `MAGPIE_ASSETS` selects older assets to
+see it fail, `BROWSER` narrows a run.
+
 # Dropdown browser regression
 
 `library-bring-in-pinned.test.cjs` checks that Bring in stays at the foot
@@ -60,6 +88,17 @@ box and the page's scroll range with that boundary disabled. Both stacked
 and side-by-side layouts still reach and stay at their foot (#1249), in
 all five languages on Chromium and WebKit. `MAGPIE_ASSETS` selects older
 assets to see the regression fail; `BROWSER`, `LANGS` and `WIDTHS` narrow a run.
+
+`routing-bottom-still.test.cjs` checks that Routing, scrolled to its end
+and left there while requests come and stop, doesn't jump (Jiabubu on
+Discord): in every frame the view's scrollTop never goes back and what is
+above the lists never shrinks, and once requests stop the page doesn't
+move. It also folds the live routing away from Routing's head and reloads:
+the fold is kept and the requests go on filling, and unfolding shows the
+accounts again. Scroll in English and Chinese at 1280px and 560px, the fold
+in every language at 1280px and 420px, on Chromium and WebKit;
+`MAGPIE_ASSETS` selects older assets to see it fail, `BROWSER` narrows a
+run.
 
 `routing-accounts-wide.test.cjs` checks that Routing's "Accounts and keys"
 is not forced into a narrow side column on a wide window (#9175): the
@@ -709,6 +748,17 @@ why one didn't load, updates one and removes one. The add sheet's
 "look for a plugin" link lead there. English and Chinese, Chromium and WebKit,
 with the API faked.
 
+`plugin-page-remove.test.cjs` checks a plugin's page tab in the sidebar:
+a right-click opens the row menu with "View in Plugins" and then "Remove
+<plugin>…" (a built-in page's tab keeps the browser's own right-click).
+View in Plugins opens Plugins on Installed with that plugin's row, out of
+sight below thirty others, scrolled into sight and lit with the app's
+flash, the only row lit, and Back returns to the page. Remove asks in the
+Plugins row's dialog and words, a subscription the plugin serves named in
+it; Cancel and Escape remove nothing, Remove calls plugins/remove with that
+plugin's spec and its tab goes. 1200px and the narrow sidebar (800px),
+every language, Chromium and WebKit, with the API faked.
+
 `plugin-npm-unknown.test.cjs` checks that a suggested plugin npm said
 nothing of (npm or the dist branch not read in time) offers Install, not
 Coming soon, and that the page asks again and then shows its version,
@@ -1348,6 +1398,28 @@ subscription still opens its card until the panel is put away, and the Usage
 page keeps the hidden card in the same order. It runs in English, Chinese,
 Japanese and German on Chromium and WebKit, with a mocked API.
 
+`usage-drag-long.test.cjs` gives the Usage page a provider with a long
+unbroken name and forty windows, a card taller than the window (kokodayoxie
+on X). Nothing runs out of a card or the page sideways, the name ends in an
+ellipsis with the whole of it in its tooltip, and held at the view's foot
+the card scrolls the page to its end and stops there, then back to the top.
+The long card and its neighbours, dragged up and down past each other with
+the edge carrying them, land in the slot shown and leave the rest where
+they were shown, with the page where they were let go. A Remote magpie's long provider box, and the panel's
+Allowances rows when arranged, stop at the edge too. Chromium and WebKit,
+every language, at 1100px and 420px; `MAGPIE_ASSETS` runs it on older
+assets, and `BROWSER`, `LANGS` and `WIDTHS` narrow a run.
+
+`usage-order-sticks.test.cjs` checks that a Usage card dragged to a new
+place stays there (义博Bioinfo on Discord: the cards jumped back). A card
+dragged while the window's state read, asked as it came to the front, is
+on its way stays where it was let go when that older read comes in and
+the page is drawn again. The card made for a provider another is merged
+into (Merge into…) lands where it was let go, dragged up and down, and
+stays there drawn again and opened anew. Chromium and WebKit, every
+language, at 1100px and 420px; `MAGPIE_ASSETS` runs it on older assets,
+and `BROWSER`, `LANGS` and `WIDTHS` narrow a run.
+
 `TestTrayCellClickReleasedPanel` (darwin, cgo, GUI) runs a separate AppKit
 process with an isolated config and a minimal page: a quota click recreates
 the released panel, queued ExecJS selects the account once Wails is ready,
@@ -1624,18 +1696,15 @@ drawn with no page error. It cannot run an old engine, so syntax is judged
 by the parse, not by running it.
 
 `add-button.test.cjs` keeps the Providers page's "Add provider" filled in the
-theme accent at the view's foot over a long list, at the top and at the end
-alike; one click with the list scrolled to its end opens the sheet below the
-list and takes the view down to it (in WebKit too), with only the sheet's
-search in view rather than stacking two search boxes; the button steps aside
-while the sheet's head is in sight and, scrolled back up, takes the view to
-the sheet again; a dialog opened and closed over the page keeps every logo
-it drew rather than making them afresh; the sheet closed by its Close, twice
-over, or by Escape leaves no blank under the list, the focus back on "Add
-provider" (#433 made it a dialog over the list for that blank; it unrolls
-under the list again, the editor being the only layer over the page); and a
-new partner's dot shows in the button's own text colour; in both engines,
-English and Chinese, wide, app-sized and narrow.
+theme accent at the top-right of `#pvHead`; clicking it swaps the page in
+place (`.pv-adding`) to `#addSheet` with a "Back to added" button (`#pvBack`)
+at the leading edge so only one search box is ever on screen; a 0-match list
+search carries into the catalog search; opening and closing an editor keeps
+every logo intact; returning via `#pvBack` or Escape restores the list's
+saved scroll position and focuses "Add provider" with no blank room left;
+first use and removing the last provider open Add mode cleanly without a back
+button; and a new partner's dot shows in the button's text colour; in both
+engines, English and Chinese, wide, app-sized and narrow.
 
 `provider-back.test.cjs` is the way back from what opens under Providers
 (chen on Discord): beside the sidebar the header's path names the Add sheet
@@ -1690,6 +1759,18 @@ it over their figures and no longer in the foot; an empty Overview says it
 once. In all five languages at 1180px and 420px on Chromium and WebKit;
 `MAGPIE_ASSETS` selects older assets to see it fail, `LANGS` and `WIDTHS`
 narrow a run, and `ARTIFACT_DIR` keeps a screenshot of each tab.
+
+`usage-recap.test.cjs` checks the year in review (0x0717_ on X asked for
+a 2026 recap): Usage › Overview's "{year} in review" opens a sheet of the
+year's calls, tokens, cost and days used with the busiest day, where its
+calls begin and end, and the models, agents and providers with the most
+tokens, lined up as the Overview's lists and under their names when
+narrow. The year before is a switch away and, with no priced call, shows
+no cost tile; Escape and Close close it; a year with no call says so; the
+page asks nothing of another address. In all six languages at 1180px and
+420px on Chromium and WebKit; `MAGPIE_ASSETS` selects older assets to see
+it fail, `BROWSER`, `LANGS` and `WIDTHS` narrow a run, and `ARTIFACT_DIR`
+keeps a screenshot of each.
 
 `usage-cards-steady.test.cjs` opens Usage › Overview with eight allowance
 cards, most still being read (`X-Magpie-Reading`), wheels down and back up
@@ -2412,7 +2493,7 @@ with a click, with no left-border accent. The copy button beside it
 says it was copied. Open again is still there, and nothing scrolls. The
 checks run in English and Chinese, in Chromium and WebKit.
 
-`signin-link-only.test.cjs` checks Settings › Privacy › Sign-in pages (max2020
+`signin-link-only.test.cjs` checks Settings › Privacy & Security › Sign-in pages (max2020
 on Discord, who signs in from a separate fingerprint browser). "Open sign-in
 pages in the browser" is On by default, and Off saves signInLinkOnly without
 moving the page or scrolling sideways, at 900px and 360px. A sign-in the
@@ -2420,6 +2501,18 @@ server kept to its link (linkOnly) opens no tab. It says so, shows the link
 with Copy link, and offers Open where it would say Open again. A sign-in
 without linkOnly opens its page once, as before. Every language, in Chromium
 and WebKit; the API is faked.
+
+`skill-check-switch.test.cjs` checks the skill check's switch (gandli on
+X). The page's tab reads Privacy & Security (隐私与安全), and "Check
+plugins and skills before use" sits under its one Advanced, On and folded
+by default. Off saves skillCheckOff with the page's other settings kept,
+On saves it back, and neither click moves the page; a page drawn with it
+off opens Advanced on it. A market skill's report made with the check off
+draws nothing where a clean one says "Nothing of note found in its
+files", and the switch has the skills list read its check again. Every
+language at 900px and 360px, in Chromium and WebKit; the API is faked,
+`MAGPIE_ASSETS` selects older assets to see it fail, `BROWSER` and
+`LANGS` narrow a run, and `ARTIFACT_DIR` keeps a screenshot of each.
 
 `copy-command.test.cjs` copies from a tab with no clipboard API, as
 `magpie web` on a NAS is when opened from another computer over http:
@@ -2866,7 +2959,7 @@ table's row of the provider's accounts is their mean alone. In all five language
 and the Usage page at 1200px and 560px, on Chromium and WebKit, the API
 faked; `MAGPIE_ASSETS` selects older assets to see it fail.
 
-`segs-contrast.test.cjs` reads every Off / On control on Settings › Privacy
+`segs-contrast.test.cjs` reads every Off / On control on Settings › Privacy & Security
 (big_yooooo on X: in the dark theme the chosen side couldn't be told from
 the other). In dark the chosen option's thumb is lighter than its track by
 1.5:1 or more (it was darker, 1.14:1), in light it stands off by its edge,
@@ -3254,7 +3347,7 @@ node --test internal/gui/tests/omp-profile-connect.test.cjs
 hides the accounts on screen too (inaction on Discord): until Hide accounts is
 chosen on a computer it follows the setting, so Usage's email address is
 blurred and its button pressed; an address shown on purpose with the button
-stays shown; on Settings › Privacy, turning Mask personal data on turns Hide
+stays shown; on Settings › Privacy & Security, turning Mask personal data on turns Hide
 accounts on, and Privacy's own Hide accounts row says so and turns it off,
 without scrolling. English and Chinese, Chromium and WebKit.
 
@@ -3522,6 +3615,26 @@ at, and has to hold the wheel; one that doesn't is named by file and
 selector. With the engine made to lack overscroll-behavior (Safari 15),
 compat.js still keeps Requests' list's wheel. Chromium and WebKit.
 
+## The sidebar's icons play on hover
+
+`nav-motion.test.cjs` checks the icons' motion (the owner, 12-18: an icon
+acts out what it means). With no browser: every part class an icon in
+`index.html` or `NAV_SUB_IC` names has a rule in navmotion.css, each
+keyframe it names is there, nothing runs past 450ms with its delay, and
+nothing eases in. In the browser, on Library, Usage, Plugins and Settings:
+each page's row, each sub-list row and Settings' gear plays as the pointer
+comes onto it, and comes to rest after (no `.nav-play`, no part moved, a
+part shown only in play hidden, a drawn line whole); moving about inside a
+row plays it once, coming back plays it again; Agents is a bot, not a
+prompt. With the system's reduced motion, and with Settings' Reduce motion
+turned on before the motion loads and after, nothing plays. Every language,
+Chromium and WebKit; `MAGPIE_ASSETS` selects older assets to see it fail,
+`BROWSER` and `LANGS` narrow a run.
+
+```sh
+node --test internal/gui/tests/nav-motion.test.cjs
+```
+
 ## A page's first load has a minute
 
 `nav-timeout.test.cjs` reads every GUI test file, with no browser: a page
@@ -3782,6 +3895,18 @@ flash, and system or Settings Reduce motion keeps a static outline with no
 animation. In English (1100px) and Chinese (420px) on Chromium and WebKit;
 `MAGPIE_ASSETS` selects older assets to see it fail.
 
+`provider-head-sticky.test.cjs` checks that the Providers list's head (the
+search, Select, Hide accounts and + Add provider) stays at the top of the
+page as a long list scrolls (chen on Discord): at the top it is in its
+place, not frosted, over the first row; scrolled down it is held at the
+view's top with `.stuck`, and every tool in it is clear to press; a click
+in its search moves nothing; Add provider opens the add sheet from there
+and Back to added returns to the same place; the Select bar holds under
+the head, its Done clear; back at the top `.stuck` clears. Every language
+at 1100px and 420px (the head's two rows) on Chromium and WebKit;
+`MAGPIE_ASSETS` selects older assets to see it fail, `BROWSER`, `LANGS` and
+`WIDTHS` narrow a run.
+
 `plugin-check.test.cjs` checks the skill check on the Plugins page (gandli
 on X). On Installed, a plugin whose package warns has the check's tag on
 its row and the reminder over the list once, a clean one has neither, and
@@ -3813,3 +3938,38 @@ Instructions markets (gandli on X): a card's Import whose text warns opens
 its sheet with the findings and imports nothing, Import there takes it, a
 clean card's sheet has none and its Import goes on as before, in Chromium
 and WebKit, every language, 420 wide.
+
+`account-find.test.cjs` checks a subscription with 400 ChatGPT accounts
+(zaizai on Discord). Its editor's Accounts box has a search by email or
+given name, and a plan menu that is the app's own (no `<select>`) with
+each plan's count. Select sits in the same bar. The search narrows the
+rows, says when nothing matches, and Escape clears it with the editor
+left open. The Resets, Warm up and Proxy lists are folded under their
+count, narrowed by the same search, and a click opens them without
+moving the editor. Eight accounts get neither the search nor the folds;
+nine get the folds only. Runs in every language at 420px, and in English
+and Chinese at 1100px too, on Chromium and WebKit; `BROWSER` narrows a run
+and `ARTIFACT_DIR` keeps a Chinese screenshot.
+
+`account-proxy-select.test.cjs` gives one proxy to several accounts of a
+subscription with 12. Select at the folded proxy lines opens them with a
+tick on each, without moving the editor, and one line with Apply for the
+ticked. Applied lines keep their tick, an account left unticked keeps its
+own, and Select all takes only the accounts the search leaves. Save posts
+each account's proxy and never the Select line's, after Done and with the
+Select still open. Runs in every language at 420px and in English at
+1100px, on Chromium and WebKit.
+
+`seg-track-dark-accent.test.cjs` checks the segmented strips' track with an
+accent picked (CNYellowMaster on X: Sessions' agent tabs sat on a pale grey
+strip in the dark theme). With teal and the reporter's six agents, it reads
+Sessions' agent tabs and the Agents manager's `.am-seg` and `.am-by`, each
+background laid over the page: in the dark theme the track is as dark as the
+page, in the light one light, and unselected and hovered options read at
+4.5:1 on it. At 360px the menu button stands in for the tabs and fits. Runs in
+every language, dark and light, on Chromium and WebKit; `BROWSER`, `THEME` and
+`LANGS` narrow a run and `ARTIFACT_DIR` keeps screenshots:
+
+```sh
+node --test internal/gui/tests/seg-track-dark-accent.test.cjs
+```

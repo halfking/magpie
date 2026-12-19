@@ -155,9 +155,13 @@ type pluginEntryJSON struct {
 	// Looked is when npm or its repository was last asked for its newest
 	// version, and whether that ask got an answer: its page's Last checked
 	Looked *plugin.Look `json:"looked,omitempty"`
-	// Auto is whether magpie updates it by itself (plugin.AutoUpdates):
-	// the user's own choice (Entry's autoUpdate), else magpie's default
-	Auto bool `json:"auto"`
+	// Auto is whether magpie updates it by itself now (plugin.AutoUpdates):
+	// never while it is turned off. AutoWanted is what its Automatic
+	// updates switch shows (plugin.AutoUpdateWanted): the user's own
+	// choice (Entry's autoUpdate), else magpie's default, on or off the
+	// plugin, so a click on a turned-off one's switch sticks
+	Auto       bool `json:"auto"`
+	AutoWanted bool `json:"autoWanted"`
 	// Pinned is whether its spec names a version (plugin.Pinned): it
 	// stays at it, and takes no automatic updates choice
 	Pinned bool `json:"pinned,omitempty"`
@@ -240,11 +244,14 @@ type pluginToolJSON struct {
 
 // pluginPageInfoJSON is a plugin's page as its row says it.
 type pluginPageInfoJSON struct {
-	Title    string   `json:"title,omitempty"`
-	Replaces string   `json:"replaces,omitempty"` // the built-in page it takes the place of
-	Reads    []string `json:"reads"`
-	Hooks    bool     `json:"hooks,omitempty"`
-	Service  bool     `json:"service,omitempty"`
+	Title string `json:"title,omitempty"`
+	// Titles are its title by the window's language, which the plugin's
+	// name falls back to when nothing else names it, as its tab does
+	Titles   map[string]string `json:"titles,omitempty"`
+	Replaces string            `json:"replaces,omitempty"` // the built-in page it takes the place of
+	Reads    []string          `json:"reads"`
+	Hooks    bool              `json:"hooks,omitempty"`
+	Service  bool              `json:"service,omitempty"`
 }
 
 // pluginPanelInfoJSON is a panel a plugin adds, as its row says it.
@@ -393,7 +400,7 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 		pending[wt.Spec] = wt
 	}
 	for _, e := range l.Plugins {
-		j := pluginEntryJSON{Entry: e, Error: errs[e.Spec], Providers: names[e.Spec], Version: plugin.Installed(e.Spec), Named: answered, OwnName: plugin.InstalledName(e.Spec), Auto: plugin.AutoUpdates(e), Pinned: plugin.Pinned(e.Spec)}
+		j := pluginEntryJSON{Entry: e, Error: errs[e.Spec], Providers: names[e.Spec], Version: plugin.Installed(e.Spec), Named: answered, OwnName: plugin.InstalledName(e.Spec), Auto: plugin.AutoUpdates(e), AutoWanted: plugin.AutoUpdateWanted(e), Pinned: plugin.Pinned(e.Spec)}
 		if plugin.Gateway(plugin.Target(e.Spec)) != "" {
 			j.IsGateway = true
 			j.GatewayOnly = plugin.GatewayOnly(plugin.Target(e.Spec))
@@ -439,13 +446,15 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 		// one whose providers are known, as those are named in the
 		// background and the button would come and go with them
 		j.OptionsExample = plugin.OptionsExample(plugin.Target(e.Spec))
-		if p, _ := plugin.PrivacyModels(plugin.Target(e.Spec)); p != nil {
+		model, _ := plugin.PrivacyModels(plugin.Target(e.Spec))
+		rulesPack, _ := plugin.PrivacyRules(plugin.Target(e.Spec))
+		if model != nil || rulesPack != nil {
 			j.IsPrivacy = true
 			j.InMagpieOnly = plugin.InMagpieOnly(plugin.Target(e.Spec))
 			if j.InMagpieOnly {
 				j.Named = false
 			}
-			if j.OptionsExample == nil {
+			if j.OptionsExample == nil && model != nil {
 				j.OptionsExample = map[string]any{"models": []any{}}
 			}
 		}
@@ -462,7 +471,7 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 				reads = []string{}
 			}
 			if w.Page != nil {
-				j.Page = &pluginPageInfoJSON{Title: w.Page.Title, Replaces: w.Page.Replaces, Reads: reads, Hooks: w.Hooks, Service: w.Page.Service != nil}
+				j.Page = &pluginPageInfoJSON{Title: w.Page.Title, Titles: w.Page.Titles, Replaces: w.Page.Replaces, Reads: reads, Hooks: w.Hooks, Service: w.Page.Service != nil}
 			}
 			for _, p := range w.Panels {
 				j.Panels = append(j.Panels, pluginPanelInfoJSON{Slot: p.Slot, Title: p.Title})
