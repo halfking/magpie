@@ -1075,6 +1075,7 @@ const I18N = {
     "Limit removed for {name}": "已取消 {name} 的限额",
     "Clears the caps; Save makes it": "清空上限，保存后生效",
     "every {n} days": "每 {n} 天",
+    "per month from day {day}": "每月 {day} 日起",
     "every 1 day": "每 1 天",
     "Every N days": "每 N 天",
     "Every N hours": "每 N 小时",
@@ -3540,6 +3541,8 @@ const I18N = {
     "Same as the Balance URL": "同余额查询地址",
     "URL": "地址",
     "Resets at": "重置时间",
+    "Expiring": "快过期额度",
+    "Expires at": "过期时间",
     "Period": "周期",
     "Every day": "每天",
     "Every week": "每周",
@@ -7925,6 +7928,7 @@ const I18N = {
     "Limit removed for {name}": "已取消 {name} 的限額",
     "Clears the caps; Save makes it": "清空上限，儲存後生效",
     "every {n} days": "每 {n} 天",
+    "per month from day {day}": "每月 {day} 日起",
     "every 1 day": "每 1 天",
     "Every N days": "每 N 天",
     "Every N hours": "每 N 小時",
@@ -10370,6 +10374,8 @@ const I18N = {
     "Same as the Balance URL": "同餘額查詢位址",
     "URL": "位址",
     "Resets at": "重設時間",
+    "Expiring": "快過期額度",
+    "Expires at": "過期時間",
     "Period": "週期",
     "Every day": "每天",
     "Every week": "每週",
@@ -14727,6 +14733,7 @@ const I18N = {
     "Limit removed for {name}": "{name} の上限を解除しました",
     "Clears the caps; Save makes it": "上限を消去します。保存すると反映されます",
     "every {n} days": "{n} 日ごと",
+    "per month from day {day}": "毎月 {day} 日から",
     "every 1 day": "1 日ごと",
     "Every N days": "N 日ごと",
     "Every N hours": "N 時間ごと",
@@ -17164,6 +17171,8 @@ const I18N = {
     "Same as the Balance URL": "残高 URL と同じ",
     "URL": "URL",
     "Resets at": "リセット時刻",
+    "Expiring": "まもなく失効",
+    "Expires at": "失効時刻",
     "Period": "周期",
     "Every day": "毎日",
     "Every week": "毎週",
@@ -21551,6 +21560,7 @@ const I18N = {
     "Limit removed for {name}": "Limit für {name} entfernt",
     "Clears the caps; Save makes it": "Leert die Obergrenzen; „Speichern“ übernimmt es",
     "every {n} days": "alle {n} Tage",
+    "per month from day {day}": "pro Monat ab dem {day}.",
     "every 1 day": "alle 24 Stunden",
     "Every N days": "Alle N Tage",
     "Every N hours": "Alle N Stunden",
@@ -24005,6 +24015,8 @@ const I18N = {
     "Same as the Balance URL": "Wie die Guthaben-URL",
     "URL": "URL",
     "Resets at": "Setzt zurück um",
+    "Expiring": "Verfällt bald",
+    "Expires at": "Verfällt um",
     "Period": "Zeitraum",
     "Every day": "Täglich",
     "Every week": "Wöchentlich",
@@ -28380,6 +28392,7 @@ const I18N = {
     "Limit removed for {name}": "{name} 키의 제한을 제거했어요",
     "Clears the caps; Save makes it": "상한을 비워요. 저장을 누르면 적용돼요",
     "every {n} days": "{n}일마다",
+    "per month from day {day}": "매달 {day}일부터",
     "every 1 day": "1일마다",
     "Every N days": "N일마다",
     "Every N hours": "N시간마다",
@@ -30826,6 +30839,8 @@ const I18N = {
     "Same as the Balance URL": "잔액 URL과 같음",
     "URL": "URL",
     "Resets at": "초기화 시각",
+    "Expiring": "곧 만료",
+    "Expires at": "만료 시각",
     "Period": "주기",
     "Every day": "매일",
     "Every week": "매주",
@@ -34376,7 +34391,18 @@ function t(s, vars) {
 // window's sense of its own is kept as "window: <word>": "Daily" is a
 // day's allowance (每日), not the update channel (每日版, Axel Burks on
 // Discord).
-function winWord(s) { return I18N[locale]?.["window: " + s] ?? t(s); }
+function winWord(s) {
+  const dict = I18N[locale];
+  if (dict && ("window: " + s) in dict) return dict["window: " + s];
+  if (dict && s in dict) return dict[s];
+  const sep = typeof s === "string" ? s.indexOf(" · ") : -1;
+  if (sep > 0) {
+    const head = s.slice(0, sep);
+    const th = dict?.["window: " + head] ?? dict?.[head];
+    if (th != null) return th + s.slice(sep);
+  }
+  return t(s);
+}
 
 // windowWords is a model's window as its tooltips say it: n tokens in all,
 // and, when smaller, prompt, the most a prompt may hold of them, which is

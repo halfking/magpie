@@ -1295,7 +1295,7 @@ body.panel .row.pref.flash { border-radius: 10px; }
 .qt th, .qt td { padding: 8px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
 .qt tbody tr:last-child td { border-bottom: 0; }
 .qt th { padding-block: 4px; font-size: 10.5px; font-weight: calc(500 + var(--ui-shift, 0)); color: var(--muted); white-space: nowrap; }
-.qt .qt-sub { position: sticky; left: 0; z-index: 1; min-width: 118px; background: var(--card); }
+.qt .qt-sub { position: sticky; left: 0; z-index: 1; min-width: 118px; background: var(--qt-sub-bg, var(--card)); }
 /* a window's bar is one length in every column (chen on Discord: each
    filled its column, and a wide 1 day column drew a longer bar than 7 days) */
 .qt .qt-w { min-width: 116px; width: 15%; }
@@ -3896,6 +3896,10 @@ body.panel .row.provider.pv-added::before { border-radius: 10px; }
 .acc .key-value-in, .acc .key-name-in { width: 0; flex: 1 1 56px; min-width: 56px; max-width: 170px; }
 .acc .plan.mono { font-family: var(--code-font, var(--code)); font-size: 10.5px; }
 :where(html[data-fonts]) .acc .plan.mono { font-style: var(--code-style, inherit); font-weight: var(--code-weight, inherit); font-stretch: var(--code-stretch, 100%); }
+/* under Hide accounts, a blurred key sits directly on the row like a
+   masked account on Providers, without an opaque pill box behind the
+   blur over a wallpaper (chen on Discord) */
+body.masked .acc .plan.mono { background: transparent; padding-inline: 4px; }
 .acc.adding { display: grid; gap: 8px; padding: 10px 10px 8px 11px; background: var(--card-2); }
 .acc.adding .kf { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 6px; }
 /* Show/Hide sits in the key's field, so the field keeps its width */
@@ -4141,6 +4145,10 @@ body.panel .row.provider.pv-added::before { border-radius: 10px; }
 #gatewayKeys .klf-acct { grid-column: span 2; }
 #gatewayKeys .klf-acct[hidden] { display: none; }
 #gatewayKeys .klf-models { grid-column: 1 / -1; }
+/* a month of its own (OoopsHh on X): its day, time and zone, a row of
+   their own under the caps */
+#gatewayKeys .klf-renew { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 0.6fr) minmax(0, 0.8fr) minmax(0, 1.6fr); gap: 6px; min-width: 0; }
+#gatewayKeys .klf-renew[hidden] { display: none; }
 #gatewayKeys .klf .klf-pick > span { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 .editor .headers.aliases .pair .alias-pick { flex: 6; max-width: none; min-width: 0; height: 27px; }
 .editor .headers.aliases .pair .alias-pick > span { flex: 1; text-align: start; }
