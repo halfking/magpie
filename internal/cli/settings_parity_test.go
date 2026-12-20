@@ -352,6 +352,7 @@ var notYet = map[string]string{
 	"POST /api/settings/codex-client":            S2, // api.go
 	"POST /api/settings/codex-compact-held/drop": S2, // api.go
 	"POST /api/settings/codex-credits":           S2, // api.go
+	"POST /api/settings/codex-daybreak":          S2, // api.go
 	"POST /api/settings/codex-descriptions":      S2, // api.go
 	"POST /api/settings/codex-images":            S2, // api.go
 	"POST /api/settings/codex-open":              S2, // api.go
@@ -469,6 +470,7 @@ var notYet = map[string]string{
 	"POST /api/local-hosts":                      S2, // localhosts.go
 	"GET /api/masking/record":                    U,  // masking.go
 	"GET /api/masking/records":                   U,  // masking.go
+	"GET /api/masking/seen":                      U,  // masking.go
 	"GET /api/masking/sent":                      U,  // masking.go
 	"GET /api/masking/summary":                   U,  // masking.go
 	"GET /api/masking/value":                     U,  // masking.go

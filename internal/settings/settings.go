@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,6 +62,10 @@ var CodexOpens = []string{"", "app", "terminal"}
 // CodexClients are the values CodexClient may take, "" for Codex CLI, the
 // default. Each is a client OpenAI makes, and only those.
 var CodexClients = []string{"", "desktop"}
+
+// CodexDaybreaks are the values CodexDaybreak may take, "" (as the
+// request asks) first.
+var CodexDaybreaks = []string{"", "on", "off"}
 
 // CodexServiceTiers are the values CodexServiceTier may take, "" (as
 // Codex asks) first.
@@ -1375,6 +1380,12 @@ type Settings struct {
 	// CLI (originator codex_cli_rs), "desktop" the Codex app (originator
 	// "Codex Desktop"), each with the User-Agent that client sends.
 	CodexClient string `json:"codexClient,omitempty"`
+	// CodexDaybreak is OpenAI's Daybreak on a ChatGPT account's requests
+	// (IcyLiqu1d on X), as Codex's /daybreak sets it: "" as the request
+	// asks (the backend decides when it names no program), "on" the
+	// Daybreak program the account's list offers on the model, "off" its
+	// standard one. A model whose list offers neither is asked as it came.
+	CodexDaybreak string `json:"codexDaybreak,omitempty"`
 	// OrcaCodexAsTUI sends the Codex Orca runs under the name the Codex
 	// TUI gives itself (ALL on Discord): its originator orca_desktop, and
 	// the User-Agent's client name, go upstream as codex-tui. Off, they go
@@ -2380,12 +2391,18 @@ var DefaultTextSize = func() int {
 var validAccent = capre.MustCompile(`^#[0-9A-Fa-f]{6}$`, 7)
 
 // WallpaperShow's range and magpie's own, in percent of the picture
-// seen on the page around the cards. At most 32: over a white picture on
-// the dark theme (a black one on the light), text keeps 4.5:1 on the page
-// and secondary text on a card (wallpaper-see.test.cjs measures it).
+// seen on the page around the cards. Up to WallpaperShowSafe (32%), over
+// a white picture on the dark theme (a black one on the light), text
+// keeps 4.5:1 on the page and secondary text on a card
+// (wallpaper-see.test.cjs measures it). Users may still raise it up to
+// WallpaperShowMax (100%, 0% veil; chen on Discord) and dial it back if
+// their picture makes text hard to read; first import stays at
+// WallpaperShowSelf (16%, 84% veil). WallpaperShowMin stays 8 so earlier
+// saved settings remain valid while the slider runs 10% to 100%.
 const (
 	WallpaperShowMin  = 8
-	WallpaperShowMax  = 32
+	WallpaperShowSafe = 32
+	WallpaperShowMax  = 100
 	WallpaperShowSelf = 16
 )
 
@@ -2959,6 +2976,31 @@ func SharedModelIDs() map[string]string {
 	return Shared().ModelIDs
 }
 
+// SharedModelSameAs is Shared().ModelSameAs, which the catalog asks for
+// each model it gives a spec of (catalog.UserSame): only that field is
+// parsed, once per change of the file, and a missing file has none. A
+// copy of all the settings each time was ~13% of what a read of the
+// Providers page cost. Unreadable or unparsable, it is what Shared says.
+// It is shared: the caller must not change it.
+func SharedModelSameAs() map[string]string {
+	fileMu.RLock()
+	same, err := filememo.Read("settings-model-same-as", pathNow(), func(b []byte) (map[string]string, error) {
+		var s struct {
+			ModelSameAs map[string]string `json:"modelSameAs"`
+		}
+		err := json.Unmarshal(b, &s)
+		return s.ModelSameAs, err
+	})
+	fileMu.RUnlock()
+	if err == nil {
+		return same
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return Shared().ModelSameAs
+}
+
 // pathNow is Path, built again only when what it is built from changed:
 // SharedModelIDs is read several times for each list, and Path's joins
 // were most of what building one allocated.
@@ -3192,8 +3234,23 @@ func SavedAddrOf(s Settings) string {
 	if p == 0 || CheckPort(p) != nil {
 		p = DefaultPort
 	}
-	return fmt.Sprintf("127.0.0.1:%d", p)
+	// the last port's address, kept: every agent asks for it (gateway.URL)
+	// while a page lists them, and each made it again with Sprintf
+	if a := savedAddr.Load(); a != nil && a.port == p {
+		return a.addr
+	}
+	a := &portAddr{port: p, addr: "127.0.0.1:" + strconv.Itoa(p)}
+	savedAddr.Store(a)
+	return a.addr
 }
+
+// portAddr is a port and its address on loopback, SavedAddrOf's last.
+type portAddr struct {
+	port int
+	addr string
+}
+
+var savedAddr atomic.Pointer[portAddr]
 
 // Save validates and writes the settings, preserving current recording
 // consent and which agents' sessions may be read.
@@ -3896,6 +3953,10 @@ func saveOwn(s Settings, recording, reads bool) error {
 	s.CodexClient = strings.TrimSpace(s.CodexClient)
 	if !slices.Contains(CodexClients, s.CodexClient) {
 		return fmt.Errorf("the Codex client must be one of %q, not %q", CodexClients[1:], s.CodexClient)
+	}
+	s.CodexDaybreak = strings.TrimSpace(s.CodexDaybreak)
+	if !slices.Contains(CodexDaybreaks, s.CodexDaybreak) {
+		return fmt.Errorf("Daybreak must be one of %q, not %q", CodexDaybreaks[1:], s.CodexDaybreak)
 	}
 	s.CodexOpen = strings.TrimSpace(s.CodexOpen)
 	if !slices.Contains(CodexOpens, s.CodexOpen) {

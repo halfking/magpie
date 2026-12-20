@@ -35,6 +35,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/yetone/magpie/internal/lazy"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
@@ -131,6 +132,13 @@ type candidate struct {
 	// to (settings' Fallback) reached: the routing groups the user built
 	// around the model asked come before it (onlyEveryOnes)
 	everyOne bool
+	// retryDeclined is the upstream reply's hint on this try only.
+	retryDeclined bool
+}
+
+// Either the user or the upstream can rule out another try (#10269).
+func (c candidate) retryInPlaceOff() bool {
+	return c.p.RetryInPlaceOff || c.retryDeclined
 }
 
 // onlyEveryOnes says nothing in cs is the provider's own nor one of its
@@ -862,26 +870,40 @@ func planGroupAs(g provider.Group, ms []provider.Member, from provider.Protocol,
 }
 
 // jumpFirst is out, a group's candidates as its routing planned them,
-// with those on account first ("<provider>/<account id>", Group.First)
-// moved ahead of the rest, and order, what the trace says of each, kept
-// with them (xiaoyumuxi on Discord). Every routing's order is so
-// jumped: the user picked the account by hand, over what Smart, a turn
-// or a weight would choose. The others keep their order, and those of
-// account in theirs (a model of each member it serves). It runs before
-// the rules that move one behind (peakBehind, sinkPlanned, restLast)
-// and leaves the used up and set aside where they are, so an account
-// put first that is out of its allowance, rate limited or resting goes
-// behind as any other would, and a request it fails goes on to the
-// next as planned. account "" or of no candidate leaves out as it is.
+// with what the user pinned first (Group.First) moved ahead of the rest,
+// and order, what the trace says of each, kept with them. Group.First is
+// either one account/key ("<provider>/<account id>", xiaoyumuxi on
+// Discord) or a folded parent member group ("member:<provider>/<model>"
+// or with ":<effort>", chen on Discord), which puts every account/key of
+// that member first in its planned order so routing stays within that
+// member's accounts while any can answer. Every routing's order is so
+// jumped: the user picked it by hand, over what Smart, a turn or a weight
+// would choose. The others keep their order, and the pinned ones keep
+// theirs among themselves. It runs before the rules that move one behind
+// (peakBehind, sinkPlanned, restLast) and leaves the used up and set aside
+// where they are, so a pinned seat (or every seat of a pinned member) that
+// is out of its allowance, rate limited or resting goes behind as any other
+// would, and a request it fails goes on to the next as planned. account ""
+// or of no candidate leaves out as it is.
 func jumpFirst(account string, out []candidate, order []Weighed) ([]candidate, []Weighed) {
 	if account == "" || len(order) < len(out) {
 		return out, order
 	}
 	// matched as the trace names it, which is what the Routing page
-	// sends back (its row's provider and accountId)
-	first := func(i int) bool {
-		w := order[i]
-		return w.AccountID != "" && strings.EqualFold(w.Provider+"/"+w.AccountID, account)
+	// sends back (either "<provider>/<accountId>" for one row, or
+	// "member:<provider>/<model>[:<fixed>]" for a folded parent group)
+	var first func(int) bool
+	if prov, model, fixed, ok := provider.FirstMember(account); ok {
+		first = func(i int) bool {
+			w := order[i]
+			return !w.Fallback && strings.EqualFold(w.Provider, prov) &&
+				strings.EqualFold(w.Model, model) && strings.EqualFold(w.Fixed, fixed)
+		}
+	} else {
+		first = func(i int) bool {
+			w := order[i]
+			return w.AccountID != "" && strings.EqualFold(w.Provider+"/"+w.AccountID, account)
+		}
 	}
 	cs, ws := make([]candidate, 0, len(out)), make([]Weighed, 0, len(order))
 	for i, c := range out {
@@ -1850,7 +1872,7 @@ func briefLeftOf(left []candidate) []candidate {
 		if !ok && c.restID() != c.restKey() {
 			r, ok = restOf(c.restID())
 		}
-		if !ok || r.Why != failRate && r.Why != failOther && r.Why != failSlow || r.there || vendorTimed(r) || overloadRested(r) || lacksModel(c, time.Now()) {
+		if !ok || r.Why != failRate && r.Why != failOther && r.Why != failSlow || r.there || vendorTimed(r) || overloadRested(r) || unservedRested(r) || lacksModel(c, time.Now()) {
 			// (nor one its vendor said is overloaded: asked through its
 			// rest, a ChatGPT account answering 529 was asked again on
 			// every request, 希莉綾 on Discord; restOverload; nor one that
@@ -2011,6 +2033,51 @@ func overloadHeld(cs []candidate) (Rest, time.Time, bool) {
 func overloadResting(c candidate) bool {
 	r, ok := restingOf(c)
 	return ok && !r.there && overloadRested(r) && time.Now().Before(r.asksAt(time.Now()))
+}
+
+// unservedHeld is, when every candidate of cs rests and at least one of
+// them because its vendor said it doesn't serve the model
+// (unservedRested), the rest of the first unserved one, and when the
+// first of them is asked again. After a first refusal it asks once more
+// to confirm (Rest.first); once confirmed, retries are answered here with
+// Retry-After rather than hammering the vendor (AlanOpsLab, plugins#2780:
+// 29 404 INVALID_MODEL_ID calls in a minute). Not another computer's
+// model (Rest.there): that magpie holds its own rests.
+func unservedHeld(cs []candidate) (Rest, time.Time, bool) {
+	var first Rest
+	var back time.Time
+	unsv := false
+	now := time.Now()
+	for _, c := range cs {
+		r, ok := restingOf(c)
+		if !ok || r.there {
+			return Rest{}, time.Time{}, false
+		}
+		at := r.asksAt(now)
+		if !now.Before(at) {
+			return Rest{}, time.Time{}, false
+		}
+		switch {
+		case unservedRested(r):
+			if !unsv {
+				first, unsv = r, true
+			}
+		case overloadRested(r), vendorTimed(r), r.Why == failQuota || r.Why == failCredit:
+		default:
+			return Rest{}, time.Time{}, false
+		}
+		if back.IsZero() || at.Before(back) {
+			back = at
+		}
+	}
+	return first, back, unsv
+}
+
+// unservedResting says c rests because its vendor said it doesn't serve
+// the model (unservedRested), and isn't back yet.
+func unservedResting(c candidate) bool {
+	r, ok := restingOf(c)
+	return ok && !r.there && unservedRested(r) && time.Now().Before(r.asksAt(time.Now()))
 }
 
 // overloadedFailure says a try's failure is its vendor too busy for the
@@ -3213,6 +3280,11 @@ func passing(status int, header http.Header, body []byte, again int) (time.Durat
 			// the request's content, never a passing fault to retry in place
 			return 0, false
 		}
+		if historyRefused(status, body) {
+			// a signed turn the vendor won't take is refused the same on
+			// every ask (#9566)
+			return 0, false
+		}
 		if restrictedSaid(status, body) {
 			// an account its vendor restricted is out till the vendor
 			// lifts it: GitHub's refusal of a Copilot account under its
@@ -3319,7 +3391,7 @@ func withRoom(left []candidate, c candidate, tokens int) []candidate {
 // holds is whether c's model may hold a request of about tokens: its
 // window isn't known, or the most it takes (roomIn) is larger.
 func holds(c candidate, tokens int) bool {
-	w := roomIn(sync.OnceValue(provider.Served), c.p, c.model)
+	w := roomIn(lazy.Value(provider.Served), c.p, c.model)
 	return w <= 0 || tokens < w
 }
 
@@ -3352,7 +3424,7 @@ func roomy(cs []candidate, pl planned, from provider.Protocol, body []byte) (out
 	if len(cs) < 2 {
 		return cs, pl, nil, nil
 	}
-	served := sync.OnceValue(provider.Served) // the catalog, read once
+	served := lazy.Value(provider.Served) // the catalog, read once
 	least, windows := 0, map[string]int{}
 	key := func(c candidate) string { return c.p.ID + "\x00" + c.model }
 	for _, c := range cs {
@@ -3538,6 +3610,7 @@ type holdWriter struct {
 	failure    int       // the status the stream's error stands for
 	failMsg    string
 	sharedPool bool // an OpenRouter upstream pool rejected this attempt
+	noRetry    bool // the vendor declined another try for this request
 
 	// the user's retry rules for p (retryRules), read once
 	rules     retryRules
@@ -3645,6 +3718,8 @@ type holdWriter struct {
 	// the agent's shape, was WorkBuddy's 400 11133 (wbModelState): the
 	// told body no longer has the code (writeVendorErrorFrom)
 	modelState bool
+	// echoFrom is the body errBody last read, echoCut it unechoed
+	echoFrom, echoCut []byte
 	// arrivalError keeps an upload timeout's original code and message for
 	// retry classification before writeVendorErrorFrom adds context
 	arrivalError []byte
@@ -3962,6 +4037,7 @@ func (h *holdWriter) letGoLoop(b []byte) (int, error) {
 		h.alive.sent = true
 	} else {
 		h.held.Reset()
+		h.echoFrom = nil
 	}
 	h.relooped = true
 	if h.stop != nil {
@@ -4643,12 +4719,14 @@ func (h *holdWriter) flow() {
 	if h.overActive() {
 		held := bytes.Clone(h.held.Bytes())
 		h.held.Reset()
+		h.echoFrom = nil
 		h.passOver(held)
 		return
 	}
 	h.sent(h.held.Bytes())
 	h.w.Write(h.held.Bytes())
 	h.held.Reset()
+	h.echoFrom = nil
 	h.flush()
 }
 
@@ -4673,8 +4751,25 @@ func (h *holdWriter) code() int {
 	return h.status
 }
 
-// errBody is what the vendor said of the failure.
+// errBody is what the vendor said of the failure, as the classifiers read
+// it: without the request a relay echoes in it (unechoed), worked out once
+// for each body held, and only for a failed reply, so a passing one is
+// never scanned.
 func (h *holdWriter) errBody() []byte {
+	raw := h.errRaw()
+	if h.code() < 400 || len(raw) == 0 {
+		return raw
+	}
+	if len(h.echoFrom) == len(raw) && &h.echoFrom[0] == &raw[0] {
+		return h.echoCut
+	}
+	h.echoFrom, h.echoCut = raw, unechoed(raw)
+	return h.echoCut
+}
+
+// errRaw is what the vendor said of the failure, whole: what the call's
+// record keeps and the agent is shown.
+func (h *holdWriter) errRaw() []byte {
 	if h.failure != 0 {
 		return []byte(h.failMsg)
 	}
@@ -4770,7 +4865,7 @@ func (h *holdWriter) failed() bool {
 	if h.refused {
 		return true
 	}
-	return h.code() >= 400 && (retryable(h.code(), h.errBody()) || h.modelState || wbModelState(h.p, h.code(), h.errBody()) || h.listedOnly())
+	return h.code() >= 400 && (retryableOn(h.p, h.code(), h.errBody()) || h.modelState || wbModelState(h.p, h.code(), h.errBody()) || h.listedOnly())
 }
 
 // listedOnly says a held error is asked again only at the user's word:
@@ -5519,7 +5614,9 @@ func eventOf(name string, data []byte) (kind, status int, msg string) {
 		(typ == "response.output_item.added" || typ == "response.output_item.done") && v.Item.thought(),
 		(typ == "response.reasoning_summary_part.added" || typ == "response.reasoning_summary_part.done") && v.Part.thought(),
 		typ == "response.reasoning_summary_text.delta", typ == "response.reasoning_text.delta",
-		typ == "response.reasoning_summary_text.done", typ == "response.reasoning_text.done":
+		typ == "response.reasoning_summary_text.done", typ == "response.reasoning_text.done",
+		typ == "response.reasoning.delta", typ == "response.reasoning.done",
+		typ == "response.reasoning_summary.delta", typ == "response.reasoning_summary.done":
 		return eventThinking, 0, ""
 	// what only frames a reply, before anything is said in it — held with
 	// its start, so a refusal after it can still go to another
@@ -5532,8 +5629,8 @@ func eventOf(name string, data []byte) (kind, status int, msg string) {
 		typ == "response.content_part.done" && !v.Part.said(),
 		typ == "response.reasoning_summary_part.added" && !v.Part.said(),
 		typ == "response.reasoning_summary_part.done" && !v.Part.said(),
-		(typ == "response.output_text.delta" || typ == "response.reasoning_summary_text.delta" || typ == "response.reasoning_text.delta") && string(v.Delta) == `""`,
-		(typ == "response.output_text.done" || typ == "response.reasoning_summary_text.done" || typ == "response.reasoning_text.done") && v.Text != nil && *v.Text == "":
+		(typ == "response.output_text.delta" || typ == "response.reasoning_summary_text.delta" || typ == "response.reasoning_text.delta" || typ == "response.reasoning.delta" || typ == "response.reasoning_summary.delta") && string(v.Delta) == `""`,
+		(typ == "response.output_text.done" || typ == "response.reasoning_summary_text.done" || typ == "response.reasoning_text.done" || typ == "response.reasoning.done" || typ == "response.reasoning_summary.done") && v.Text != nil && *v.Text == "":
 		return eventLead, 0, ""
 	// text that says nothing, before anything else was said: held as the
 	// frames are, for an error after it to fail the try (eventBlank)

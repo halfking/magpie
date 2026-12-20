@@ -893,10 +893,12 @@ type searchAPIJSON struct {
 	URL    string `json:"url,omitempty"`
 	Ready  bool   `json:"ready"`
 	// Keys is how many keys it has, Pick how a search picks among them
-	// (provider.SearchPick*), and Quota whether what each has left can be
-	// read (gateway.SearchQuotas)
+	// (provider.SearchPick*), Depth is Tavily's search depth mode
+	// (provider.SearchDepth*, #10799), and Quota whether what each has left
+	// can be read (gateway.SearchQuotas)
 	Keys  int    `json:"keys,omitempty"`
 	Pick  string `json:"pick,omitempty"`
+	Depth string `json:"depth,omitempty"`
 	Quota bool   `json:"quota,omitempty"`
 	// Off: switched off, kept but never asked (#2286)
 	Off bool `json:"off,omitempty"`
@@ -979,7 +981,7 @@ func searchState(s *settingsJSON) {
 		if !a.Off {
 			listed[a.Vendor] = true
 		}
-		j := searchAPIJSON{Vendor: a.Vendor, Name: a.Name(), URL: a.URL, Ready: a.Ready(), Keys: len(a.Keys()), Pick: a.Pick, Quota: gateway.CanReadSearchQuota(a), Off: a.Off, Mix: a.Mix, Gone: provider.SearchPluginGone(a.Vendor)}
+		j := searchAPIJSON{Vendor: a.Vendor, Name: a.Name(), URL: a.URL, Ready: a.Ready(), Keys: len(a.Keys()), Pick: a.Pick, Depth: a.Depth, Quota: gateway.CanReadSearchQuota(a), Off: a.Off, Mix: a.Mix, Gone: provider.SearchPluginGone(a.Vendor)}
 		if a.Key != "" {
 			j.Key = a.MaskedKey()
 		}
@@ -1246,19 +1248,28 @@ func settingsState() settingsJSON {
 	}
 	shownRefs(s.Settings, s.VisionModels)
 	shownRefs(s.Settings, s.TitleModels)
-	s.TranslateAuto, _ = translateAuto()
+	s.TranslateAuto, _ = translateAutoWith(s.VisionAuto)
 	s.TranslateMissing = translateMissing(s.Translate)
 	s.GroupDraftMissing = translateMissing(s.GroupDraft)
 	shownRefs(s.Settings, s.MaskRouteModels)
 	searchState(&s)
 	s.ImageGenAuto, s.ImageGenModels, s.ImageGenMissing = gateway.AutoDrawer(), []modelRef{}, gateway.DrawerMissing()
+	drawersByProvider := map[string]map[string]bool{}
 	for _, p := range provider.All() {
 		if !p.On() || p.DecideOnly() {
 			continue
 		}
 		// those unticked in its editor left out, but the one picked here
 		// (321sssrt on X): a hidden pick still draws, and shows as picked
-		for _, m := range catalog.NewestFirst(gateway.Drawers(p)) {
+		ds := gateway.Drawers(p)
+		if len(ds) > 0 {
+			set := make(map[string]bool, len(ds))
+			for _, m := range ds {
+				set[m.ID] = true
+			}
+			drawersByProvider[p.ID] = set
+		}
+		for _, m := range catalog.NewestFirst(ds) {
 			if p.DrawerHidden(m.ID) && gateway.ListedDrawer(s.ImageGen) != p.ID+"/"+m.ID {
 				continue
 			}
@@ -1273,16 +1284,22 @@ func settingsState() settingsJSON {
 	// group picked here draws on its members in its routing's order. One
 	// of image models only isn't served to agents (jzw690 on X), so it is
 	// listed from the groups themselves
-	listed := map[string]bool{}
-	for _, e := range provider.Served() {
-		if e.Group != "" && gateway.GroupDraws(e.ID) {
-			listed[e.ID] = true
-			s.ImageGenModels = append(s.ImageGenModels, modelRef{ID: e.ID, Name: e.Name, PName: e.Group})
+	if len(drawersByProvider) > 0 {
+		groupDraws := gateway.GroupDrawsIn(drawersByProvider)
+		checked := map[string]bool{}
+		for _, e := range provider.Served() {
+			if e.Group == "" {
+				continue
+			}
+			checked[e.ID] = true
+			if groupDraws(e.ID) {
+				s.ImageGenModels = append(s.ImageGenModels, modelRef{ID: e.ID, Name: e.Name, PName: e.Group})
+			}
 		}
-	}
-	for _, g := range provider.Groups() {
-		if ref := g.Ref(); !g.Hidden && !g.Disabled && !listed[ref] && gateway.GroupDraws(ref) {
-			s.ImageGenModels = append(s.ImageGenModels, modelRef{ID: ref, Name: cmp.Or(g.Name, g.ID), PName: g.ID})
+		for _, g := range provider.Groups() {
+			if ref := g.Ref(); !g.Hidden && !g.Disabled && !checked[ref] && groupDraws(ref) {
+				s.ImageGenModels = append(s.ImageGenModels, modelRef{ID: ref, Name: cmp.Or(g.Name, g.ID), PName: g.ID})
+			}
 		}
 	}
 	shownRefs(s.Settings, s.ImageGenModels)
@@ -1304,8 +1321,8 @@ func settingsState() settingsJSON {
 		}
 	}
 	shownRefs(s.Settings, s.VideoGenModels)
-	s.SpeechToTextAuto, s.SpeechToTextMissing, s.SpeechToTextModels = gateway.FirstServing(catalog.ServesTranscription), gateway.AudioMissing(catalog.ServesTranscription), audioRefs(catalog.ServesTranscription, s.SpeechToText)
-	s.TextToSpeechAuto, s.TextToSpeechMissing, s.TextToSpeechModels = gateway.FirstServing(catalog.ServesSpeech), gateway.AudioMissing(catalog.ServesSpeech), audioRefs(catalog.ServesSpeech, s.TextToSpeech)
+	s.SpeechToTextAuto, s.SpeechToTextMissing, s.SpeechToTextModels = audioSettings(catalog.ServesTranscription, s.SpeechToText)
+	s.TextToSpeechAuto, s.TextToSpeechMissing, s.TextToSpeechModels = audioSettings(catalog.ServesSpeech, s.TextToSpeech)
 	shownRefs(s.Settings, s.SpeechToTextModels)
 	shownRefs(s.Settings, s.TextToSpeechModels)
 	// the Codex subagents row's warning: magpie's multi-agent V1 doesn't reach
@@ -1441,7 +1458,7 @@ func staticSum(name string, root bool) (sum [32]byte, page []byte, ok bool) {
 		if err != nil {
 			return sum, nil, false
 		}
-		page = versionedPage(b)
+		page = servedPage(b)
 		sum = sha256.Sum256(page)
 	} else {
 		// hashed as it is read: ReadFile copied each file whole, ~10 MB
@@ -1470,6 +1487,48 @@ var staticSums sync.Map
 type staticFile struct {
 	sum  [32]byte
 	page []byte
+}
+
+// servedPage is the page as it is served: versionedPage's, with an import
+// map that names each of the UI's scripts by its content's hash too.
+func servedPage(page []byte) []byte {
+	page = versionedPage(page)
+	m := moduleMap()
+	at := bytes.Index(page, []byte("<script"))
+	if m == nil || at < 0 {
+		return page
+	}
+	tag := append(append([]byte(`<script type="importmap">`), m...), "</script>\n"...)
+	return append(page[:at:at], append(tag, page[at:]...)...)
+}
+
+// moduleMap is the page's import map: every script of the UI's, a module
+// it imports (import("./appearance.js")) included, by the address with its
+// content's hash, which revalidated has a browser keep for good. By their
+// bare names, the ~40 modules drawing Settings' rows were each asked for
+// again at every load, after the settings, a round trip apiece: on a link
+// to magpie web a tab's labels showed tenths of a second before their
+// switches and pickers (chen on Discord). A browser without import maps
+// asks for the bare names, as before.
+func moduleMap() []byte {
+	imports := map[string]string{}
+	fs.WalkDir(staticFS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".js") {
+			return nil
+		}
+		if sum, _, ok := staticSum(p, false); ok {
+			imports["./"+p] = "./" + p + "?v=" + hex.EncodeToString(sum[:6])
+		}
+		return nil
+	})
+	if len(imports) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(map[string]any{"imports": imports})
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 func versionedPage(page []byte) []byte {
@@ -3114,6 +3173,20 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		writeJSON(rw, settingsState())
 	})
+	// OpenAI's Daybreak on a ChatGPT account's requests: "" as each asks,
+	// "on" or "off" (IcyLiqu1d on X)
+	mux.HandleFunc("POST /api/settings/codex-daybreak", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Daybreak string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := provider.SetCodexDaybreak(in.Daybreak); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
 	// what Codex opens in from its Agents row menu: "", "app" or
 	// "terminal" (Yink88564391 on X)
 	mux.HandleFunc("POST /api/settings/codex-open", func(rw http.ResponseWriter, r *http.Request) {
@@ -4157,11 +4230,12 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// #2845)
 	mux.HandleFunc("POST /api/settings/search-api", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Vendor, Key, URL, Pick string
-			Remove                 bool
-			On                     *bool
-			Arrange                []string
-			Mix                    []string
+			Vendor, Key, Pick, Depth string
+			URL                      *string
+			Remove                   bool
+			On                       *bool
+			Arrange                  []string
+			Mix                      []string
 			// Append: the keys typed for an API added before go after its
 			// own, which stay, rather than in their place
 			Append bool
@@ -4169,6 +4243,17 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
+		}
+		// an omitted url keeps the saved base URL (pick/depth updates); an
+		// explicit empty url ("") resets it to the vendor's own
+		vendor := strings.ToLower(strings.TrimSpace(in.Vendor))
+		urlVal := ""
+		if in.URL != nil {
+			urlVal = *in.URL
+		} else if as := provider.StoredSearchAPIs(); len(as) > 0 {
+			if i := slices.IndexFunc(as, func(a provider.SearchAPI) bool { return a.Vendor == vendor }); i >= 0 {
+				urlVal = as[i].URL
+			}
 		}
 		var err error
 		switch {
@@ -4180,12 +4265,12 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			err = provider.RemoveSearchAPI(in.Vendor)
 		case in.On != nil:
 			err = provider.SwitchSearchAPI(in.Vendor, *in.On)
-		case in.Append && in.Key != "" && slices.ContainsFunc(provider.StoredSearchAPIs(), func(a provider.SearchAPI) bool { return a.Vendor == in.Vendor }):
-			if err = provider.SetSearchAPI(provider.SearchAPI{Vendor: in.Vendor, URL: in.URL, Pick: in.Pick}); err == nil {
-				_, _, err = provider.AddSearchKeys(in.Vendor, in.Key)
+		case in.Append && in.Key != "" && slices.ContainsFunc(provider.StoredSearchAPIs(), func(a provider.SearchAPI) bool { return a.Vendor == vendor }):
+			if err = provider.SetSearchAPI(provider.SearchAPI{Vendor: in.Vendor, URL: urlVal, Pick: in.Pick, Depth: in.Depth}); err == nil {
+				_, _, err = provider.AddSearchKeys(vendor, in.Key)
 			}
 		default:
-			err = provider.SetSearchAPI(provider.SearchAPI{Vendor: in.Vendor, Key: in.Key, URL: in.URL, Pick: in.Pick})
+			err = provider.SetSearchAPI(provider.SearchAPI{Vendor: in.Vendor, Key: in.Key, URL: urlVal, Pick: in.Pick, Depth: in.Depth})
 		}
 		if err != nil {
 			fail(rw, err)

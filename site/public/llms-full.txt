@@ -3828,7 +3828,7 @@ A value the task needs as it is, such as a team address or a test key, goes in N
 
 - **Thinking stays as the vendor wrote it..** A thinking block with its signature, Gemini’s thoughts and Responses’ encrypted reasoning are sealed by the vendor and go back unchanged, so the signature still matches. Only values already masked elsewhere in the request are swapped in them.
 - **Ids and tool definitions go as written:.** model ids, message and call ids, UUIDs, tool names, MCP server names, and tool schemas (their descriptions are masked), so a vendor or a tool can still check them.
-- **Images and file data are sent as they are..** Text inside a screenshot is not masked.
+- **Text in images is masked on this computer..** With Text in images on (it is, while masking is on), the words in a screenshot are read on this computer, by the system’s own reader or by PP-OCRv6 under Read images with a local model, and each value found is covered by a black box with its placeholder. The image never leaves the computer to be read. An image that can’t be read is sent as it is and its request is marked; Hold back requests with unread images under Advanced holds such a request back instead. An image you ask an image model to edit, and other file data, are sent as they are.
 - **It fails closed..** If masking is on and can’t run (the Privacy masking plugin turned off by hand, or the local model you turned on can’t answer), the request gets a 503 that says nothing was sent. It is never sent unmasked instead. The model on by default that can’t answer leaves the rules to mask alone.
 - **A provider can skip it..** Send requests unmasked on a provider sends its requests as written: a model on this computer or your local network (Ollama, LM Studio), and, if you choose, any other provider, a subscription or a plugin’s provider too. Turned on for one that isn’t local, the editor says its vendor gets your requests unmasked. A request that can fall back to a provider still masked is masked. `magpie provider set ollama unmasked=yes` does the same.
 - **Or send what masking would change to one of them..** In Settings › Privacy & Security, Instead of masking, send to picks such a model. An agent’s request that masking would change then goes to it as written, so it can answer about the real names, and a request with nothing to mask goes where it was going. If that model fails, the request fails: it is never masked and sent to a vendor instead. Off by default.
@@ -4586,7 +4586,7 @@ magpie pi                             # what Pi runs on now
 
 ## What each model gets
 
-- **Its own API.** Each model is asked on its provider’s native API: GPT and ChatGPT models on Responses, Claude on Messages, the rest on Chat Completions. A Claude model that thinks only adaptively gets `forceAdaptiveThinking`.
+- **Its own API.** Each model is asked on its provider’s native API: GPT and ChatGPT models on Responses, Claude on Messages, a Copilot model Copilot serves on Google’s Interactions API on `google-interactions` (pi 1.9.0 or later, and not where Raft also reads pi’s folder), the rest on Chat Completions. A Claude model that thinks only adaptively gets `forceAdaptiveThinking`.
 - **Name, context and replies.** The name pi shows, `reasoning` for models that think, `contextWindow`, image input where the model takes images, and `maxTokens`. A `maxTokens` you typed in yourself stays.
 - **Thinking level.** The level you pick in magpie goes in `defaultThinkingLevel`, held to the levels Pi offers.
 
@@ -9878,7 +9878,9 @@ Vercel's `/v1/models` says each row's type, and magpie sorts by it:
 ## Notes
 
 - Vercel AI Gateway is a relay: put it in a routing group beside OpenRouter or a maker's own account, and when one fails the group's next member answers.
-- The Vercel row shows the team's AI Gateway credits left, in dollars, read from `/v1/credits` with the key, and the Token Pass credit left beside it when the team has a pass (the balance doesn't include it). It's the team's figure, so every key of one team shows the same. magpie's Usage records each request's tokens.
+- The Vercel row shows the team's AI Gateway credits left, in dollars, read from `/v1/credits` with the key. It's the team's figure, so every key of one team shows the same. magpie's Usage records each request's tokens.
+- When the team has a Token Pass, the same reply gives the card two more rows, kept apart from the credits: **Token Pass · 5 hours**, the dollars used of the 5-hour window's limit and when the window ends, and **Token Pass · Month**, what is left of the month's pass and when it starts again. Token Pass Plus, or a pass with no 5-hour limit, has no 5-hour row, since Vercel doesn't send one.
+- A key limited to Token Pass can't read either row: Vercel refuses it `/v1/credits` (403), so it has no card. When Vercel turns its requests away for the window or the month, Providers shows it as **quota used up** until the pass renews. Use a team key to see the rows.
 
 ## FAQ
 
@@ -10668,7 +10670,7 @@ Tools appear in the agent as `server__tool`. Only tools are served (no resources
 ## Turn it on
 
 1. **Open the page.** Go to Library → MCP.
-2. **Switch it on.** Below the server list, turn on MCP router. Each agent that has Library servers ticked and can reach a server over HTTP (Streamable HTTP) gets one `magpie` entry at `/mcp/magpie/hub/<agent>` on magpie’s gateway, and those servers’ own entries are taken out of its config.
+2. **Switch it on.** Turn on MCP router, the MCP tab’s first part. Each agent that has Library servers ticked and can reach a server over HTTP (Streamable HTTP) gets one `magpie` entry at `/mcp/magpie/hub/<agent>` on magpie’s gateway, and those servers’ own entries are taken out of its config.
 3. **Restart your agents.** An agent reads the change when it starts again.
 
 Turning it off writes each server’s own entry back, removes only the `magpie` entry magpie wrote, and stops every server the router started. From the command line:
@@ -11354,7 +11356,7 @@ Requests go straight through when the vendor speaks your API, and are translated
 | `/v1/responses` | OpenAI Responses |
 | `/v1/messages`, `/v1/messages/count_tokens` | Anthropic Messages |
 | `/v1beta/models/{model}:generateContent` (and `:streamGenerateContent`) | Google Gemini |
-| `/v1beta/interactions` | Google Interactions (the whole conversation in `input`; `previous_interaction_id` isn’t kept) |
+| `/v1beta/interactions` (and `:createPerUserQuota`, where Pi sends it) | Google Interactions (the whole conversation in `input`; `previous_interaction_id` isn’t kept) |
 | `/v1/models` | the catalog |
 | `/api/version`, `/api/tags`, `/api/show` | the catalog as an Ollama server lists it, for a client that takes only an Ollama endpoint (Copilot in Visual Studio and VS Code: enter `http://127.0.0.1:<port>` as the Ollama URL; it chats on `/v1/chat/completions`, and `/api/chat` isn’t served) |
 
@@ -11710,7 +11712,7 @@ If what failed was the sign-in, throw an error with `signIn: "expired"` on it. T
 
 ## Signing in
 
-The `auth` hook is `{ provider, methods, loader, usage?, refresh?, refreshLead?, checkin?, action?, icon?, maxConcurrency? }`. Each method is a way to sign in that the user can pick. In the app the methods are buttons; in a terminal, `magpie plugin login <id> [<method>]` asks which one.
+The `auth` hook is `{ provider, methods, loader, usage?, refresh?, refreshLead?, checkin?, action?, icon?, keysUrl?, maxConcurrency? }`. Each method is a way to sign in that the user can pick. In the app the methods are buttons; in a terminal, `magpie plugin login <id> [<method>]` asks which one.
 
 ### An API key
 
@@ -11720,6 +11722,7 @@ The `auth` hook is `{ provider, methods, loader, usage?, refresh?, refreshLead?,
 
 - `label` titles the key’s field. A label that only says “API key” is shown as “Acme API key”.
 - `placeholder` is magpie’s own field, a hint inside the field.
+- `auth.keysUrl` (magpie’s own field, or `keysUrl` on the provider in the `config` hook) is the page where your vendor’s API keys are made, an http or https URL. The key’s field links it as “Get a key ↗”. magpie asks before opening it, showing the user the host the URL goes to and the whole URL. A URL with a user name (`https://vendor.com@elsewhere.net`) or any other scheme isn’t shown.
 - Without an `authorize` function, the key is saved as is: `{type: "api", key, metadata?}`. Answers to `prompts` go in `metadata`.
 - With `authorize(inputs)`, the plugin checks or exchanges the key itself. It returns `{type: "success", key, metadata?}` or `{type: "failed", error?}`.
 
@@ -12108,7 +12111,7 @@ m plugin logout acme
 - **Search..** The search on Plugins asks npm for `<query> opencode`. It shows a package whose name or keywords hold `opencode` and one of `auth`, `plugin` or `provider`. Keywords like `["opencode", "opencode-plugin", "<vendor>"]` do it. It also asks for `keywords:pi-package <query>` and shows a pi package whose name or keywords mention `auth` or `provider`.
 - **README..** A plugin’s page in magpie shows its npm README. Say what it signs in to, how, where the sign-in is kept, and which models it has.
 - **The list..** Plugins suggests magpie-community’s own plugins, from [`registry.json`](https://github.com/magpie-community/plugins/blob/main/registry.json) of the community repository. magpie fetches it at most every six hours and builds in a copy for when it can’t. It lists only the packages in that repository’s `packages/`: a plugin in your own repository is never added to it, and you list yours yourself with the GitHub topic below. An entry looks like this: { "package": "opencode-acme-auth", "name": "Acme", "icon": "https://acme.example/icon.svg", "providers": ["acme"], "summary": { "en": "Your Acme Coding Plan.", "zh": "使用你的 Acme Coding Plan。" } } A middleware’s entry has `"kind": "middleware"` and no `providers`; it is listed under Gateway middleware. The other kinds are listed the same way: `"kind": "tools"` under Tools for agents, `"kind": "page"` under Pages and `"kind": "agent"` under Agents. Those sections hold the community’s own packages, whose entries have `"community": true`. `MAGPIE_PLUGIN_MARKET=<url>` points magpie at another list, which is useful to check yours, and `off` keeps to the built-in copy.
-- **A GitHub topic..** A repository tagged `magpie-plugin` on GitHub is shown under Plugins → Discover → Unofficial, on GitHub, the most starred first, marked as reviewed by no one. Keep `package.json` at the repository’s root. Published to npm with `repository` naming the repository, it is installed from npm; otherwise from the repository as it stands, so the file it loads must be committed: one whose `dist` is built only to publish is left out. Forks, archived repositories and magpie-community’s own are left out too. magpie asks GitHub at most every ten minutes, so a repository shows within minutes of being tagged. Its card shows the icon `"magpie": { "icon": "…" }` in its `package.json` gives, else a puzzle piece. Its licence is the one GitHub reads from the repository’s `LICENSE` file; when GitHub can’t match the file to a licence (it says `NOASSERTION`, as for MIT’s text with a line added) or there is none, the card shows `package.json`’s `license`. A plugin installed from npm shows `package.json`’s.
+- **A GitHub topic..** A repository tagged `magpie-plugin` on GitHub is shown under Plugins → Discover → Unofficial, on GitHub, the most starred first, marked as reviewed by no one. Keep `package.json` at the repository’s root, or, for a plugin kept in a folder of a larger repository, put a `magpie-plugin.json` at the root that names the folder, as `{"path": "extensions/magpie"}`: magpie then reads the `package.json`, the entry file and the README in that folder. A plugin in a folder is listed only when it is published to npm with `repository` naming the repository, since a folder can’t be installed from GitHub. Published to npm with `repository` naming the repository, it is installed from npm; otherwise from the repository as it stands, so the file it loads must be committed: one whose `dist` is built only to publish is left out. Forks, archived repositories and magpie-community’s own are left out too. magpie asks GitHub at most every ten minutes, so a repository shows within minutes of being tagged. Its card shows the icon `"magpie": { "icon": "…" }` in its `package.json` gives, else a puzzle piece. Its licence is the one GitHub reads from the repository’s `LICENSE` file; when GitHub can’t match the file to a licence (it says `NOASSERTION`, as for MIT’s text with a line added) or there is none, the card shows `package.json`’s `license`. A plugin installed from npm shows `package.json`’s.
 - **npm..** Searching the Plugins page also finds every package on npm with `magpie` in its name or keywords, under On npm, tagged on GitHub or not. Put `magpie` or `magpie-plugin` in `keywords`, and say what it does in `description`: a search finds a package by the words of its name, keywords and description.
 - **The community packages..** [magpie-community/plugins](https://github.com/magpie-community/plugins) holds the plugins magpie’s maintainers look after, and takes no new package from outside: what it holds, it distributes under its own name. Publish yours from your own repository and tag it, as above. Its packages: Each is under `packages/<name>`, named `@magpie-community/opencode-<name>-auth` (a provider) , `@magpie-community/middleware-<name>` (middleware or a routing strategy), `@magpie-community/tools-<name>` (tools), `@magpie-community/page-<name>` (a page) or `@magpie-community/agent-<name>` (an agent), with no runtime dependencies unless one is really needed.
 - Pushing a version bump to `main` publishes it.

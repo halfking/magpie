@@ -2,8 +2,11 @@ package catalog
 
 import (
 	"strings"
+	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
+	"unsafe"
 
 	"github.com/yetone/magpie/internal/lazyre"
 )
@@ -28,6 +31,68 @@ import (
 // The provider package groups models by it, and the catalog finds a model
 // models.dev lists under another spelling by it (normalFor).
 func SameModel(id string) string {
+	k, _ := sameModelDated(id)
+	return k
+}
+
+// sameModelDated is SameModel with the snapshot date it took off the id,
+// "" for none: deepseek-v4-1-flash-261214 is deepseek-v4-1-flash and
+// 261214 (Release reads it).
+func sameModelDated(id string) (string, string) {
+	if !spelledAnew(id) {
+		return sameModelOf(id)
+	}
+	sameMemo.RLock()
+	e, ok := sameMemo.of[id]
+	sameMemo.RUnlock()
+	if ok {
+		return e.k, e.date
+	}
+	k, date := sameModelOf(id)
+	sameMemo.Lock()
+	if sameMemo.of == nil || len(sameMemo.of) >= sameMemoCap {
+		sameMemo.of = make(map[string]sameModelMemo)
+	}
+	sameMemo.of[strings.Clone(id)] = sameModelMemo{k, date}
+	sameMemo.Unlock()
+	return k, date
+}
+
+// sameMemo holds SameModel's answer for an id it spells anew (gpt-5.4 is
+// gpt-5-4, GPT-6 Sol gpt-6-sol): the catalog's lookups ask it of a model
+// once for each thing they look up (its window, reply limit, images,
+// maker, release), and each answer was a copy of the id, ~15% of a
+// Providers refresh's allocations. An id it answers with a part of itself
+// (most) isn't held. Emptied when full, so a relay's thousands of ids
+// hold at most sameMemoCap.
+var sameMemo struct {
+	sync.RWMutex
+	of map[string]sameModelMemo
+}
+
+const sameMemoCap = 2048
+
+type sameModelMemo struct{ k, date string }
+
+// spelledAnew is whether sameModelOf may answer id with a new string, not
+// a part of id: an upper-case letter, a gap modelGaps rewrites, or a
+// version's dot. It only decides whether the answer is held; a wrong
+// guess costs a copy, never a different answer.
+func spelledAnew(id string) bool {
+	for i := 0; i < len(id); i++ {
+		if c := id[i]; c >= 'A' && c <= 'Z' || c >= 0x80 {
+			return true
+		}
+	}
+	k := strings.TrimSpace(id)
+	if i := strings.LastIndex(k, "/"); i >= 0 {
+		k = k[i+1:]
+	}
+	return !singleDashes(k) || versionDot(k, 1) > 0
+}
+
+// sameModelOf is sameModelDated, worked out.
+func sameModelOf(id string) (string, string) {
 	k := strings.ToLower(strings.TrimSpace(id))
 	if i := strings.LastIndex(k, "/"); i >= 0 {
 		k = k[i+1:]
@@ -46,12 +111,13 @@ func SameModel(id string) string {
 				b[i] = '-'
 			}
 		}
-		k = string(b)
+		// b is never written again: one copy, not two
+		k = unsafe.String(&b[0], len(b))
 	}
 	if i := strings.LastIndexAny(k, "-@"); i > 0 && snapshotDate(k[i+1:]) {
-		k = k[:i]
+		return k[:i], k[i+1:]
 	}
-	return k
+	return k, ""
 }
 
 // snapshotDate is whether s is the date a vendor dates a snapshot of a
@@ -94,14 +160,29 @@ var modelGaps = lazyre.New(`[\s\p{Zs}_-]+`)
 
 // singleDashes is whether modelGaps leaves k as it is: no gap in it but
 // single "-"s.
+//
+// Read a byte at a time: of ASCII, only " " is a space separator, and
+// unicode.Is for every letter of every id was 4% of a Providers poll.
 func singleDashes(k string) bool {
-	for i, r := range k {
-		switch {
-		case r == '_' || r == '\t' || r == '\n' || r == '\f' || r == '\r' || unicode.Is(unicode.Zs, r):
-			return false
-		case r == '-' && i+1 < len(k) && k[i+1] == '-':
-			return false
+	for i := 0; i < len(k); {
+		c := k[i]
+		if c >= utf8.RuneSelf {
+			r, n := utf8.DecodeRuneInString(k[i:])
+			if unicode.Is(unicode.Zs, r) {
+				return false
+			}
+			i += n
+			continue
 		}
+		switch c {
+		case '_', ' ', '\t', '\n', '\f', '\r':
+			return false
+		case '-':
+			if i+1 < len(k) && k[i+1] == '-' {
+				return false
+			}
+		}
+		i++
 	}
 	return true
 }

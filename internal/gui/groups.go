@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
@@ -15,6 +14,7 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/groupshare"
+	"github.com/yetone/magpie/internal/lazy"
 	"github.com/yetone/magpie/internal/middleware"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
@@ -555,7 +555,7 @@ func groupsState() groupsJSON {
 	served := provider.Served()
 	chat := map[string]bool{}
 	set := settings.Shared() // the prices the user set, for each model's free tag
-	ultra := sync.OnceValue(provider.UltraModels)
+	ultra := lazy.Value(provider.UltraModels)
 	for _, e := range served {
 		if e.Group == "" {
 			chat[e.ID] = true
@@ -641,7 +641,7 @@ func groupsState() groupsJSON {
 				}
 			}
 		}
-		ultraModels := sync.OnceValue(provider.UltraModels)
+		ultraModels := lazy.Value(provider.UltraModels)
 		for _, id := range g.Members {
 			m := memberJSON{ID: id}
 			if gid, ok := strings.CutPrefix(id, provider.GroupPrefix); ok {
@@ -657,6 +657,18 @@ func groupsState() groupsJSON {
 						m.Efforts = e.Efforts
 						gj.Ready = gj.Ready || !g.IsOff(id)
 						break
+					}
+				}
+				// a group magpie found stays linked to its model when it
+				// finds the model under other ids since (a release told
+				// apart, a provider gone): those count here too
+				if strings.HasPrefix(gid, "auto-") {
+					if lg, on, ok := provider.LinkedGroup(gid); ok && on > 0 && (!m.Ready || on > m.On) {
+						if !m.Ready {
+							m.Ready, m.Name = true, lg.Name
+							gj.Ready = gj.Ready || !g.IsOff(id)
+						}
+						m.On = on
 					}
 				}
 				if m.Name == "" {

@@ -71,6 +71,12 @@ type Part struct {
 	// message after a turn's function_call_output items), so turnIn reads
 	// it as the message it was
 	opens bool
+	// starts is on the first part of each user message mergeTurns joined
+	// onto the message before it, so a Chat upstream's string keeps the
+	// messages apart (buildChat): Codex's environment, its user messages
+	// and a compaction's summary after them ran into one another there,
+	// "…SUMMARY-OF-WORKTHIRD-USER-MESSAGE"
+	starts bool
 
 	// tool_result
 	CallID     string
@@ -355,6 +361,11 @@ type Request struct {
 	// it goes to: a tool call's Gemini signature that provider gave goes
 	// back to it in extra_content, whatever its host (buildChat)
 	signer string
+	// replayReasoning is set on a Chat request built for a provider with
+	// ReplayReasoning: its history's thinking goes back in
+	// reasoning_content without changing what counts as wanting a
+	// placeholder (buildChat)
+	replayReasoning bool
 	// draws asks the model for images beside text: a drawing asked on
 	// Gemini's API of a model not named for images (drawCodeAssist).
 	draws bool
@@ -509,6 +520,10 @@ type Request struct {
 	// envelope has no documented spelling of them, so they are not passed
 	// there.
 	GenConfig map[string]json.RawMessage
+	// GeminiServiceTier is an explicit Gemini serviceTier the client sent
+	// (parseGemini, #10851). Carried onto native Gemini/Vertex builds
+	// (geminiRequest) and never translated to other protocols or Code Assist.
+	GeminiServiceTier string
 	// Safeguards are the caller's safety context, opaque to the gateway.
 	Safeguards    json.RawMessage
 	SafeguardBeta string

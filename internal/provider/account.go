@@ -382,7 +382,12 @@ func (p Provider) Explain(msg string, status int, body []byte) string {
 // Prepare adjusts a request body the way the backend wants it.
 func (p Provider) Prepare(body []byte) []byte {
 	if p.Account != nil && p.Account.body != nil {
-		return p.Account.body(body)
+		body = p.Account.body(body)
+		if p.Account.Agent == "codex" && p.Account.plugin == nil {
+			// Daybreak as the user set it, on what this account's list
+			// offers the model (codex_daybreak.go)
+			body = p.Account.withDaybreak(body)
+		}
 	}
 	return body
 }
@@ -2356,6 +2361,9 @@ func copilotModels(ctx context.Context, app copilotApp) ([]catalog.Model, error)
 			continue // not the account's to enable: it answers 403
 		}
 		mm := catalog.Model{ID: m.ID, Name: m.Name, Efforts: m.Capabilities.Supports.Efforts, APIs: copilotAPIs(m.Endpoints),
+			// kept with the list, so an agent's models know it before
+			// the gateway is asked (copilotSee keeps it for the gateway)
+			Interactions: slices.Contains(m.Endpoints, "/interactions"),
 			// the prompt this account's Copilot takes for the model (936K
 			// for gemini-4-carbon), not models.dev's window for the id
 			// (1048576): over it Copilot answers 400 (codealc on X)

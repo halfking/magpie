@@ -6,6 +6,11 @@
 .rt-toprow { display: flex; align-items: flex-start; gap: 8px; }
 .rt-what { font-size: 13px; color: var(--muted); flex: 1; min-width: 0; }
 .rt-what b { color: var(--fg); font-weight: calc(600 + var(--ui-shift, 0)); }
+/* the group's pinned note: plain text on the head's line, its pin set at
+   the line's top and moved by position only, so the line is no taller and
+   nothing under it moves when it comes and goes */
+.rt-what .rt-pinned { margin-left: 8px; color: var(--fg); white-space: nowrap; }
+.rt-what .rt-pinned svg { vertical-align: top; position: relative; top: calc((1lh - 12px) / 2); margin-right: 3px; }
 .rt-mode { margin: 0; font-size: 12.5px; color: var(--fg-2); line-height: 1.45; }
 /* the agents' and magpie's columns at least 124px, and as wide as their
    words up to 15% of the stage: at 124px a full-screen window cut an agent
@@ -508,6 +513,9 @@ body.side-nav #view-groups .rt-gacts.afloat {
 body.side-nav.mac #view-groups .rt-gacts.afloat { padding-top: calc(2px / var(--zoom, 1)); }
 body.side-nav #view-groups .rt-gacts.afloat > * { pointer-events: auto; --wails-draggable: no-drag; }
 body.side-nav.tools-tight #view-groups .rt-gacts.afloat :is(.rt-togallery, .rt-gsmartbtn) > span { display: none; }
+/* the filter goes up with them, first, giving way to them down to a box
+   that still shows what is typed */
+body.side-nav #view-groups .rt-gacts.afloat > .rt-gfilter { flex: 0 1 220px; width: auto; min-width: 110px; margin: 0 6px 0 0; }
 /* a narrow window has no room in its bar: the toolbar stays at the top of
    the page, frosted once the groups pass under it */
 body:not(.side-nav) #view-groups .rt-gsec > .row-head:first-child { position: sticky; top: 0; z-index: 5; }
@@ -762,9 +770,20 @@ button.rt-session { cursor: pointer; }
 .rt-hub i.rt-go:hover { box-shadow: 0 0 0 3px var(--card-2), 0 0 0 4px var(--fg); }
 .rt-hub i.rt-go:focus-visible { box-shadow: 0 0 0 3px var(--card-2), 0 0 0 4px var(--fg); }
 .rt-go:focus-visible { outline: none; }
-.rt-found { animation: rtfound 1.4s ease-out; }
-@keyframes rtfound { 0%, 40% { box-shadow: inset 0 0 0 2px var(--fg); } 100% { box-shadow: inset 0 0 0 2px transparent; } }
-@media (prefers-reduced-motion: reduce) { .rt-found { animation: none; } }
+/* the row a way here leads to is lit as a Plugins row looked for is
+   (pm-lit): green ring, green ground, held two seconds, then gone. Its
+   corners are the list's inside its border, so the first row's ring is not
+   cut by the list's rounded top, and the lines between rows don't bend
+   round them while it is lit (chen on Discord: a black ring, clipped at
+   the top) */
+.rt-found { animation: pm-lit 2.5s ease-out; border-radius: 11px; border-top-color: transparent; }
+body.panel .rt-found { border-radius: 10px; }
+.rt-found + * { border-top-color: transparent; }
+/* while a group row is lit green (pm-lit), its model-id chip lets the green
+   ground show through instead of sitting as a grey patch inside it, then
+   returns to --card-2 as the highlight fades (chen on Discord) */
+.rt-found .nm code.mdl { animation: rt-found-mdl 2.5s ease-out; }
+@keyframes rt-found-mdl { 0%, 80% { background: transparent; } 100% {} }
 /* an account or key: one cell each, alike (danzi002 on Discord: "显示的好
    乱"). Its name, plan and Try now on one line, a dot before it for how it
    is; under it what is left or when it is back, how it fared on hover.
@@ -1059,10 +1078,14 @@ body:not(.side-nav) #view-groups .rt-gsel { top: calc(var(--rt-ghead, 26px) + 4p
    push button's size (Jiabubu on Discord). The list clips instead of
    hiding its overflow, so the bar can stick. */
 .list.rt-groups { overflow: hidden; overflow: clip; }
-.rt-groups > .rt-gedit { --ged-bg: color-mix(in srgb, var(--accent) 4%, var(--card)); background: var(--ged-bg); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 60%, transparent); }
-.rt-groups > .rt-gedit:first-child { border-radius: 11px 11px 0 0; }
-.rt-groups > .rt-gedit:last-child { border-radius: 0 0 11px 11px; }
-.rt-groups > .rt-gedit:only-child { border-radius: 11px; }
+/* held, the heading's ground resolves it again from its own --card,
+   which a picture behind the pages keeps whole there (wallOpaque) */
+.rt-groups > .rt-gedit, .rt-groups > .rt-gedit > .ehead.stuck { --ged-bg: color-mix(in srgb, var(--accent) 4%, var(--card)); }
+.rt-groups > .rt-gedit { background: var(--ged-bg); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 60%, transparent); }
+/* its ring has the list's rounded corners wherever it is in the list, the
+   middle too, where they were square (chen on Discord); the line between
+   rows over it goes, as it does under it, or it bent round the corners */
+.rt-groups > .rt-gedit { border-radius: 11px; border-top-color: transparent; background-clip: padding-box; }
 .rt-groups > .rt-gedit + * { border-top-color: transparent; }
 /* the editor's Cancel and Add stay in sight, the bar's ground down to the
    window's edge: the view's own foot padding (.view, body.window and the
@@ -1073,6 +1096,26 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gedit > .bar > button.text:not(.danger) { height: 28px; padding: 0 12px; border-radius: 7px; font-size: 13px; }
 .rt-gedit .ehead.folds { cursor: pointer; }
 .rt-gedit .ehead.folds:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* its heading stays at the top of the window while its rows scroll by,
+   under the held toolbar in a narrow window, and goes with the group's
+   end; clicked there it folds the group as it does in place (chen on
+   Discord). Its ground reaches the ring and the editor's top as it does
+   unscrolled, so held it looks as it did at the top; the heading's own
+   box is every editor's (group-fold.test.cjs). The ground is drawn only
+   held (client.js gStuck): in place the editor's own is behind it. It is
+   square, and a click on it is the heading's. Under Save and Cancel's
+   bar as the group leaves. Beside the sidebar it is held from the view's
+   own top edge, not under its --ring-room padding, or rows showed in a
+   3px strip over its ground (chen on Discord); under the held toolbar the
+   ground meets the toolbar's frost */
+.rt-gedit { --ged-pt: 16px; --ged-px: 18px; }
+.rt-gedit > .ehead { position: sticky; top: calc(var(--ged-pt) - 1.5px - var(--ring-room)); z-index: 2; }
+body:not(.side-nav) #view-groups .rt-gedit > .ehead { top: calc(var(--rt-ghead, 26px) + 4px + var(--ged-pt) - 1.5px); }
+.rt-gedit > .ehead.stuck::before {
+  content: ""; position: absolute; z-index: -1;
+  top: calc(1.5px - var(--ged-pt)); bottom: 0; left: calc(1.5px - var(--ged-px)); right: calc(1.5px - var(--ged-px));
+  background: var(--ged-bg, var(--card));
+}
 .rt-gedit .segs { max-width: 100%; }
 /* its hint as close under the choices as every other row's: 4px */
 .rt-gedit .ctx-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
@@ -1157,7 +1200,7 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
   body.web .rt-gplan .fig .unk { display: block; }
   body.web .rt-pick { height: auto; min-height: 44px; padding: 8px; font-size: 12.5px; }
   body.web .rt-pick { flex-wrap: wrap; }
-  body.web .rt-gedit { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px; }
+  body.web .rt-gedit { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px; --ged-pt: 12px; --ged-px: 12px; }
   body.web .rt-gedit label { text-align: left; padding-top: 8px; }
   body.web .rt-gedit .rt-gadv .inner { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   body.web .rt-gedit .segs { flex-wrap: wrap; }

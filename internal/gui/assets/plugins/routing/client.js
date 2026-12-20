@@ -23,7 +23,7 @@ magpie.plugin("routing", (ctx) => {
     <div class="row-head"><button class="fold" type="button" id="rtFold" aria-expanded="true" aria-controls="rt"><span class="label" data-t>Routing</span></button><span class="rt-livedot" aria-hidden="true"></span><span class="note" data-t>live, as the gateway decides</span><span class="grow"></span>
       <button class="text rt-togroups" type="button" id="rtToGroups" data-feature="groups"><span data-t>Routing groups</span> ›</button>
       <button class="text rt-toset" type="button" id="rtToSet"><span data-t>Settings</span> ›</button>
-      <button class="text rt-mask" id="rtMask" aria-pressed="false" data-tt="Mask the accounts on every page — email addresses, account names, and the addresses you gave providers — for a screenshot to share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.2A10.4 10.4 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg><span data-t>Hide accounts</span></button></div>
+      <button class="text rt-mask" id="rtMask" aria-pressed="false" data-tt="Mask the accounts on every page — email addresses, account names, and the names and addresses you gave providers — for a screenshot to share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.2A10.4 10.4 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg><span data-t>Hide accounts</span></button></div>
     <section class="rt" id="rt"></section>
     <div class="rt-more" id="rtMore"></div>
 `,
@@ -3452,15 +3452,16 @@ function routingPage(part) {
       bar.append(bi);
       // the lines a row has under its bar: its windows, then what the one
       // picked did for the request (render's together)
-      const wn = el("div", "wins"), pk = el("div", "pick");
-      li.append(el("i", "dot"), b, st, chev, bar, tg, wn, pk);
+      const wn = el("div", "wins"), pk = el("div", "pick"), dot = el("i", "dot");
+      li.append(dot, b, st, chev, bar, tg, wn, pk);
       li.classList.add("nobar");
       li.tabIndex = 0;
       li.setAttribute("role", "button");
-      // its provider's name opens the provider instead (leads)
-      li.onclick = (e) => { if (!e.target.closest?.(".rt-open")) toggleFold(f); };
-      li.onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && !e.target.closest?.(".rt-open")) { e.preventDefault(); toggleFold(f); } };
-      f = { li, b, st, tg, n, bi, wn, pick: pk, wire: path(), key };
+      // its provider's name opens the provider instead (leads), and its circle
+      // pins the folded parent group (jumpMarks) without toggling the fold
+      li.onclick = (e) => { if (!e.target.closest?.(".rt-open, .dot.pin")) toggleFold(f); };
+      li.onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && !e.target.closest?.(".rt-open, .dot.pin")) { e.preventDefault(); toggleFold(f); } };
+      f = { li, dot, b, st, tg, n, bi, wn, pick: pk, wire: path(), key };
       folds.set(key, f);
     }
     f.w = w;
@@ -3500,8 +3501,14 @@ function routingPage(part) {
   // the row did, so selecting its text or a stray click pinned it (chen on
   // Discord). Pinned, the circle shows a pin.
   // planAccount: the account or key a row goes out on, as Group.First
-  // names it ("<provider>/<account id>"), "" for none
+  // names it ("<provider>/<account id>"), "" for none.
+  // foldMember: a folded parent member group ("member:<provider>/<model>" or
+  // with ":<effort>", chen on Discord), mutually exclusive with an account pin
+  // in Group.First.
+  const FIRST_GROUP = "member:";
+  function isGroupPin(v) { return typeof v === "string" && v.toLowerCase().startsWith(FIRST_GROUP); }
   function planAccount(w) { return w.accountId && w.provider ? w.provider + "/" + w.accountId : ""; }
+  function foldMember(w) { return w.provider && w.model ? FIRST_GROUP + openKey(w) : ""; }
   function sameAccount(a, b) { return !!a && !!b && a.toLowerCase() === b.toLowerCase(); }
   // the pin: a filled pushpin leaning as 📌 does, head up and right, in
   // the text's colour (chen on Discord: an outline as small as the
@@ -3515,30 +3522,54 @@ function routingPage(part) {
     p.setAttribute("transform", "translate(6.92 9.08) rotate(45) scale(1.05) translate(-8 -8.4)");
     return s;
   }
-  // pinDot makes a row's circle the pin for it, pinned or not (first);
-  // can: the click is offered (a group of the user's, an account of its
-  // own), else it is only the mark, or the plain circle
-  function pinDot(dot, can, first, onPin) {
+  // pinDot makes a row's or fold's circle the pin for it, pinned or not (first);
+  // can: the click is offered (a group of the user's, an account or folded
+  // member group of its own), else it is only the mark, or the plain circle
+  function pinDot(dot, can, first, onPin, group = false) {
     dot.classList.toggle("pinned", first);
     if (first && !dot.firstChild) dot.append(pinGlyph(14));
     else if (!first && dot.firstChild) dot.replaceChildren();
     dot.classList.toggle("pin", can);
+    const ask = group ? "Pin this group to use it first" : "Pin to use this one first";
+    const back = group ? "Pinned group, used first. Click to unpin" : "Pinned, used first. Click to unpin";
+    const marked = group ? "Pinned group, used first" : "Pinned, used first";
     if (can) {
       dot.tabIndex = 0;
       dot.setAttribute("role", "button");
-      dot.setAttribute("aria-label", t("Pin to use this one first"));
+      dot.setAttribute("aria-label", t(ask));
       dot.setAttribute("aria-pressed", String(first));
-      dot.title = t(first ? "Pinned, used first. Click to unpin" : "Pin to use this one first");
-      dot.onclick = () => onPin();
-      dot.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPin(); } };
+      dot.title = t(first ? back : ask);
+      dot.onclick = (e) => { e.stopPropagation(); onPin(); };
+      dot.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); onPin(); } };
     } else {
       for (const a of ["tabindex", "role", "aria-pressed", "title"]) dot.removeAttribute(a);
-      if (first) { dot.setAttribute("role", "img"); dot.setAttribute("aria-label", t("Pinned, used first")); } else dot.removeAttribute("aria-label");
+      if (first) { dot.setAttribute("role", "img"); dot.setAttribute("aria-label", t(marked)); } else dot.removeAttribute("aria-label");
       dot.onclick = dot.onkeydown = null;
     }
   }
-  // jumpInGroup puts acct first in group gid, or, first there already,
-  // lets the group's order go first again; true once saved
+  // pinnedNote: the head of a request to a group of the user's says, by
+  // the pin its circle shows, that an account ("Pinned first") or a folded
+  // parent group ("Pinned group") in it is pinned first, so a folded stage
+  // or a long one still tells it (chen on Discord); none pinned, nothing is said
+  function pinnedNote() {
+    const gid = headOf?.[0]?.group?.id || "";
+    const first = gid ? groups?.groups.find((x) => x.id === gid && !x.auto)?.first || "" : "";
+    const kind = !first ? "" : isGroupPin(first) ? "group" : "account";
+    let n = what.querySelector(".rt-pinned");
+    if (!kind) { n?.remove(); return; }
+    if (n && n.dataset.kind === kind) return;
+    if (!n) {
+      n = el("span", "rt-pinned");
+      n.append(pinGlyph(12), el("span"));
+      what.append(n);
+    }
+    n.dataset.kind = kind;
+    n.title = t(kind === "group" ? "A provider group in this group is pinned and used first" : "An account in this group is pinned and used first");
+    n.lastChild.textContent = t(kind === "group" ? "Pinned group" : "Pinned first");
+  }
+  // jumpInGroup puts acct (an account or "member:<provider>/<model>[:<effort>]")
+  // first in group gid, or, first there already, lets the group's order go
+  // first again; true once saved
   async function jumpInGroup(gid, acct, who) {
     const g = groups?.groups.find((x) => x.id === gid);
     if (!g || g.auto || !acct) return false;
@@ -3550,25 +3581,41 @@ function routingPage(part) {
     jumpMarks();
     return true;
   }
-  // jumpMarks: each row on the stage of a request to a group of the
-  // user's, through an account or key of its own, can be pinned in it
-  // (row.jump) from its circle, which shows the pin when it is
+  // jumpMarks: each row and each folded parent group on the stage of a
+  // request to a group of the user's can be pinned in it from its circle,
+  // which shows the pin when it is (mutually exclusive via Group.First)
   function jumpMarks() {
     const all = src();
     for (const row of rows.values()) {
       const gid = all?.get?.(row.rid)?.group?.id || "";
       const g = gid && !row.w.fallback ? groups?.groups.find((x) => x.id === gid && !x.auto) : null;
-      const acct = g ? planAccount(row.w) : "", first = !!acct && sameAccount(acct, g.first);
+      const acct = g ? planAccount(row.w) : "", first = !!acct && !isGroupPin(g.first) && sameAccount(acct, g.first);
       row.jump = acct ? { gid, acct } : null;
       if (row.pinWas === (acct ? acct + (first ? "!" : "") : "")) continue;
       row.pinWas = acct ? acct + (first ? "!" : "") : "";
       pinDot(row.dot, !!acct, first, () => jumpRow(row));
     }
+    for (const f of folds.values()) {
+      const r0 = f.ids?.length ? rows.get(f.ids[0]) : null;
+      const gid = r0 ? all?.get?.(r0.rid)?.group?.id || "" : "";
+      const g = gid && !f.w.fallback ? groups?.groups.find((x) => x.id === gid && !x.auto) : null;
+      const mem = g ? foldMember(f.w) : "", first = !!mem && sameAccount(mem, g.first);
+      f.jump = mem ? { gid, acct: mem } : null;
+      if (f.pinWas === (mem ? mem + (first ? "!" : "") : "")) continue;
+      f.pinWas = mem ? mem + (first ? "!" : "") : "";
+      pinDot(f.dot, !!mem, first, () => jumpFold(f), true);
+    }
+    pinnedNote();
   }
   async function jumpRow(row) {
     if (!row.jump || row.busy) return;
     row.busy = true;
     try { await jumpInGroup(row.jump.gid, row.jump.acct, whoOnly(row.w) || row.w.name || row.w.provider); } finally { row.busy = false; }
+  }
+  async function jumpFold(f) {
+    if (!f.jump || f.busy) return;
+    f.busy = true;
+    try { await jumpInGroup(f.jump.gid, f.jump.acct, (f.w.name || f.w.provider) + (f.w.model ? " · " + f.w.model : "")); } finally { f.busy = false; }
   }
   function makeRow(w) {
     const li = el("li"), b = el("b");
@@ -3783,7 +3830,6 @@ function routingPage(part) {
       setText(row.subEl, rowSub(row.w, !led && provsOf.get(whoOnly(row.w))?.size > 1, folded));
       row.li.classList.toggle("keyled", led);
     }
-    jumpMarks();
     // how many each group in the group routes to, which folds it when LONG
     const under = new Map();
     for (const id of ids) {
@@ -3831,6 +3877,7 @@ function routingPage(part) {
     }
     for (const [k, s] of subs) if (!want.has(k)) { s.li.remove(); s.wire.remove(); subs.delete(k); }
     for (const [k, f] of folds) if (!want.has("\u0001" + k)) { f.li.remove(); f.wire.remove(); folds.delete(k); }
+    jumpMarks();
     put(place(els));
     // FLIP: from where each was to its new place
     let moved = false;
@@ -3968,12 +4015,13 @@ function routingPage(part) {
     // editor, or its provider's
     const pid = !g && f && providers?.providers?.some((x) => x.id === ownOf(f)) ? ownOf(f) : "";
     const open = g ? "group\u0000" + g.id : pid ? "provider\u0000" + pid : "";
-    if (what.childElementCount !== 2 || what.firstChild.textContent !== name || what.lastChild.textContent !== tail || (what.firstChild.dataset.to || "") !== open) {
+    if (what.childElementCount < 2 || what.children[0].textContent !== name || what.children[1].textContent !== tail || (what.children[0].dataset.to || "") !== open) {
       const b = el("b", "", name);
       if (g) opens(b, "group", g.id, t("Edit routing group {name}", { name }));
       else if (pid) opens(b, "provider", pid, t("Open {name} in Providers", { name }));
       what.replaceChildren(b, el("span", "", tail));
     }
+    pinnedNote();
     // keys that read their own windows are weighed as accounts are
     const keys = !routing && f?.kind === "key" && !r.order.some((x) => x.known) && !g;
     const said = none ? noneWhy(r) : lone ? t(LONE) : g && routing === "order" ? t(GROUP_ORDER) : g && routing === "weight" ? t(GROUP_WEIGHT) : t(keys ? KEYS_SMART : m[1]);
@@ -4053,6 +4101,12 @@ function routingPage(part) {
     row.classList.remove("rt-found");
     void row.offsetWidth;
     row.classList.add("rt-found");
+    // unlit once it has faded, and the lines between rows come back
+    row.onanimationend = (ev) => {
+      if (ev.target !== row || ev.animationName !== "pm-lit") return;
+      row.classList.remove("rt-found");
+      row.onanimationend = null;
+    };
     row.querySelector(".segs .opt.on")?.focus({ preventScroll: true });
   }
   // Settings › General › Advanced › Names open their settings Off (chen
@@ -4356,7 +4410,7 @@ function routingPage(part) {
           : b === "sooner" ? rowQuota(f, "{n} used · one renewing sooner goes first", "{n} left · one renewing sooner goes first")
           : b === "own" ? rowQuota(f, "{n} used · behind by its provider's own routing ({mode})", "{n} left · behind by its provider's own routing ({mode})", { mode: t(modeOf(w.routing)[0]) })
           : soon ? rowQuota(f, "{n} used · renews in {d}", "{n} left · renews in {d}", { d: dur(soon - n) }) : rowQuota(f, "{n} used", "{n} left");
-      } else if (w.kind === "account") s = (!day && (winParts(w, card, w.model)[0]?.line || cardBalance(w) && t("{n} left", { n: cardBalance(w) }))) || (!day && cardError(w) ? t("Allowance unavailable — hover for why") : t("what's left not known yet"));
+      } else if (w.kind === "account") s = (!day && (winParts(w, card, w.model)[0]?.line || cardBalance(w) && t("{n} left", { n: cardBalance(w) }))) || (!day && cardError(w) ? t("Allowance unavailable — hover for why") : !day && !card && seatFreeModel(w) ? t("free · costs nothing") : t("what's left not known yet"));
       // another computer's magpie not weighed here: its card as the Usage
       // page read it from there, or why it couldn't (Yi_timeL on X: its
       // ChatGPT said "one key" under a Claude with its week)
@@ -4442,7 +4496,8 @@ function routingPage(part) {
       // refresh had a full bar, its used 0 read as all of it left)
       const blank = out || !day && !!w.unread && !card;
       const empty = !day && !w.free && (w.balance != null ? !(w.balance > 0) : !w.known && !card && !!cardBalance(w) && !!globalThis.quotaAtZero?.(cardFor(w)));
-      const bar = blank || empty || (w.known || (w.capped > 0 && w.used != null)) && !w.free && w.balance == null;
+      const cardBar = !day && !w.free && !w.unlisted && w.kind === "account" && w.balance == null && !!card && !!barWindow(familyWindows(stopping(card).windows) || []);
+      const bar = blank || empty || (w.known || cardBar || (w.capped > 0 && w.used != null)) && !w.free && w.balance == null;
       row.li.classList.toggle("nobar", !bar);
       row.bi.style.width = !bar || blank ? "0" : empty ? fill({ used: 100 }) : fill(v);
       // and the tick of how much of its window's time has gone by: the
@@ -6421,6 +6476,21 @@ function routingPage(part) {
     const ws = q.windows.filter((x) => !x.forModels || has(x.forModels));
     return ws.length === q.windows.length ? q : ws.length ? { ...q, windows: ws } : null;
   }
+  // seatFreeModel: w's model costs nothing on its provider, as its card's
+  // freeModels (WithModelScope) or /api/groups' model list says. Used when
+  // no stopping window counts the model and its card has no window for it
+  // either (chen on Discord: WorkBuddy AI's deepseek-v4.1-flash at x0.00
+  // before any day's tokens were spent): the seat and its collapsed fold
+  // say "free · costs nothing" with no bar instead of a fake 100% left or
+  // "what's left not known yet".
+  function seatFreeModel(w) {
+    const id = String(w.model || "").toLowerCase();
+    if (!id) return false;
+    const q = cardFor(w);
+    if (q?.freeModels?.some((k) => String(k).toLowerCase() === id)) return true;
+    const m = w.provider ? modelOf(w.provider + "/" + w.model) : null;
+    return !!m?.free;
+  }
   function cardFor(w) {
     if (!Array.isArray(quotas)) return null;
     // a key's plan (PlanQuotas: an OpenCode Go or Coding Plan key) by its
@@ -6440,11 +6510,9 @@ function routingPage(part) {
     // (kdEdw5K1b842289 on X: "what's left not known yet" on Routing, the
     // week's window on Usage)
     const user = (w.user || w.who || "").trim().toLowerCase();
-    // this computer's own cards come with no kind (SubscriptionQuota.Kind
-    // is "" here, only a remote magpie's are told one), so asking for
-    // "subscription" matched none of them in the app (Sdsi134a on X: a
-    // fold of three accounts on one plan said nothing of what was left)
-    const mine = quotas.filter((q) => !q.from && (q.kind || "subscription") === "subscription" && (q.provider === w.agent || q.provider === w.provider));
+    // this computer's own account cards have no key fingerprint (q.key);
+    // their kind may be "" or a plugin's declared "balance"/"plan" (#10794)
+    const mine = quotas.filter((q) => !q.from && !q.key && (q.provider === w.agent || q.provider === w.provider));
     return mine.find((q) => (q.user || "").trim().toLowerCase() === user) || (mine.length === 1 && !mine[0].user ? mine[0] : null);
   }
   // cardError: why the Usage page could not read the account, when its
@@ -6580,7 +6648,7 @@ function routingPage(part) {
     const q = day || w.free || w.balance != null ? null : seatCard(w);
     const ws = q ? familyWindows(stopping(q).windows) || [] : [];
     const x = barWindow(ws);
-    if (!x || x.name === (w.usedWindow || (ws.length === 1 ? x.name : ""))) return w;
+    if (!x || (w.known && x.name === (w.usedWindow || (ws.length === 1 ? x.name : "")))) return w;
     const count = x.limit > 0 ? { amount: x.amount, limit: x.limit, unit: x.unit } : { amount: undefined, limit: undefined, unit: undefined };
     return { ...w, used: x.used, usedWindow: (familyWindows(q.windows) || []).length > 1 ? x.name : "", ...count, usedRenews: x.resetsAt || "", renews: [] };
   }
@@ -6603,7 +6671,9 @@ function routingPage(part) {
   // (#6861, chen2652: clicked once, it took every fold's bar away here
   // for good, with no word of why)
   function foldQuota(ms, model = "") {
-    if (ms.length < 2 || ms.some((m) => m.w.free)) return null;
+    if (ms.length < 2) return null;
+    if (ms.every((m) => m.w.free)) return { head: t("free · costs nothing"), wins: [], bar: null, tip: "" };
+    if (ms.some((m) => m.w.free)) return null;
     const all = ms.map((m) => cardFor(m.w)).filter(Boolean);
     if (new Set(all).size !== all.length) return null;
     // each as its seat has it, its model's windows (seatCard)
@@ -6615,7 +6685,12 @@ function routingPage(part) {
       else if (!q || q.error || !q.windows?.length && !q.balance && !q.balanceParts?.length) unknown++;
       else bare++;
     }
-    if (cards.length < 2) return null;
+    if (cards.length < 2) {
+      if (ms.every((m) => !m.w.known && !signedOut(m.w) && !cardError(m.w) && seatFreeModel(m.w))) {
+        return { head: t("free · costs nothing"), wins: [], bar: null, tip: "" };
+      }
+      return null;
+    }
     const mixed = new Set(cards.map((q) => q.plan || "")).size > 1;
     if (!window.mergeQuotas) { quotaAllJS().then(renderAll); return null; }
     const alike = (w) => !mixed || w.how === "c";
@@ -8365,7 +8440,12 @@ function routingPage(part) {
       gSeen = seen;
       if (up === gDocked) return;
       gDocked = up;
+      // the row keeps its height while what was in it is up in the bar:
+      // shorter, the page under it would move, and its scroll anchoring
+      // bring the row back into sight and send the filter down again
+      gHead.style.minHeight = up ? gHead.offsetHeight + "px" : "";
       gActs.classList.toggle("afloat", up);
+      gQTo(up);
       self.sideTools?.();
       // into the bar from a little below, back into the row from a little
       // above; reduced motion keeps the fade. Not as the page comes or goes
@@ -8377,6 +8457,31 @@ function routingPage(part) {
     gv.addEventListener("scroll", () => gHead.classList.toggle("stuck", gv.scrollTop > 6), { passive: true });
     // and Select's bar is held under it, however tall it wraps
     new ResizeObserver(([e]) => gv.style.setProperty("--rt-ghead", Math.ceil(e.borderBoxSize?.[0]?.blockSize ?? gHead.offsetHeight) + "px")).observe(gHead);
+  }
+  // gQTo: the filter goes up into the title bar with the buttons, at
+  // their left, and back into its row with them (the owner, 12-19: the
+  // search should float at the top too), the same box, so what is typed
+  // in it stays and so does the focus while it moves
+  function gQTo(up) {
+    const into = up ? gActs : gHead;
+    if (!gQ.isConnected || gQ.parentNode === into) return;
+    const had = document.activeElement === gQ, from = gQ.selectionStart, to = gQ.selectionEnd;
+    if (up) gActs.prepend(gQ);
+    else gHead.insertBefore(gQ, gBack.parentNode === gHead ? gBack.nextSibling : gHead.firstChild);
+    if (!had) return;
+    gQ.focus({ preventScroll: true });
+    try { gQ.setSelectionRange(from, to); } catch {}
+  }
+  // typed into up there, or into the toolbar held at a narrow page's top,
+  // the groups that match are shown from the first: the page goes up till
+  // the list's top meets the title bar, or the held toolbar, so the filter
+  // stays where it is being typed into
+  function gQToList() {
+    const v = gView();
+    if (!v || !gAway()) return;
+    const top = gDocked ? v.getBoundingClientRect().top + v.clientTop : gHead.getBoundingClientRect().bottom;
+    const d = gList.getBoundingClientRect().top - top;
+    if (d < -1) v.scrollTop += d;
   }
   // what a button opens at the list's top, from the title bar or the held
   // toolbar, is brought into sight
@@ -9085,7 +9190,12 @@ function routingPage(part) {
   gQ.type = "search";
   gQ.spellcheck = false;
   gQ.autocomplete = "off";
-  gQ.oninput = () => renderGroups(true);
+  // typed into up in the bar (or the held row), the page goes where the
+  // matches put it, the reader's own move: a click's hold on the filter
+  // (app.js) took its move between the bar and its row, as the list grew
+  // too short to scroll, for the page's and pulled the page down after it,
+  // off the matches, the filter flapping up and down (scrollOnPurpose)
+  gQ.oninput = (e) => { if (gAway()) window.scrollOnPurpose?.(e, 400); renderGroups(true); gQToList(); };
   gQ.onkeydown = (e) => { if (e.key === "Escape" && gQ.value) { e.stopPropagation(); gQ.value = ""; renderGroups(true); } };
   // gImport: Import a group's box (laincatx on X): the text pasted, kept
   // in the page across redraws as gQ is, and what the import added and
@@ -9914,16 +10024,19 @@ function routingPage(part) {
       newBtn.onclick = (e) => newGroup(gAway() ? e : undefined);
       gBack.lastChild.textContent = t("Routing"); // in the language now
       const head = [gBack];
-      if (all.length > 1 || gQ.value) {
+      const withQ = all.length > 1 || !!gQ.value;
+      if (withQ) {
         gQ.placeholder = t("Filter groups and models");
         gQ.setAttribute("aria-label", gQ.placeholder);
-        head.push(gQ);
+        if (!gDocked) head.push(gQ);
       }
       if (all.length) head.push(el("span", "note rt-gcount", t("{n} groups · {m} on", { n: all.length, m: all.filter((g) => !g.disabled).length })));
       head.push(el("span", "grow"));
       // the buttons on the right are one group (gActs), which follows the
       // reader down into the title bar
       const acts = [];
+      // up in the title bar, the filter goes first among them (gQTo)
+      if (withQ && gDocked) acts.push(gQ);
       if (!gSel) acts.push(plansButton());
       // templates: a group for a common need made of the user's own models
       // in a click (provider.Templates). Cards while the user has no group of
@@ -10032,6 +10145,7 @@ function routingPage(part) {
     const was = filterOnly ? null : slotsOf();
     replaceKeeping(gList, rows);
     logoCell(all);
+    gStuck();
     if (!filterOnly) { morphSlots(was); renderPools(); }
   }
   // logoCell: the rows' logo cell as wide as the widest stack in the list,
@@ -10061,6 +10175,27 @@ function routingPage(part) {
   // gFolded: the slot whose fold keeps itself in sight, as groupAction
   // would after a Save
   let gMorph = null, gSaved = null, gFolded = null;
+  // gFoldTo: a group folded from its heading held at the window's top,
+  // and where its row's top goes in the view ({id, at}); morphSlots takes
+  // it, or foldTo once nothing morphs
+  let gFoldTo = null;
+  // headLift: how far an open group's heading is held below its place, 0
+  // where it is (routing.css)
+  function headLift(h) {
+    const ed = h.parentElement;
+    return h.getBoundingClientRect().top - ed.getBoundingClientRect().top - ed.clientTop - (parseFloat(getComputedStyle(ed).paddingTop) || 0);
+  }
+  function foldTo(f) {
+    const row = gList.querySelector(`:scope > [data-gslot="${CSS.escape(f.id)}"]`), v = row?.closest(".view");
+    if (v) v.scrollTop += row.getBoundingClientRect().top - v.getBoundingClientRect().top - f.at;
+  }
+  // gStuck: held, the heading's ground is square at the top, rounded as
+  // the ring is where it is in its place
+  function gStuck() {
+    const h = gList.querySelector(":scope > .rt-gedit > .ehead");
+    if (h) h.classList.toggle("stuck", headLift(h) > 0.5);
+  }
+  document.addEventListener("scroll", gStuck, { capture: true, passive: true });
   // active slotMorph animations and their clipped slots, cancelled if the
   // Routing groups view hides mid-morph so returning never sees a paused
   // height animation holding the list at the editor's height (#10485)
@@ -10091,9 +10226,10 @@ function routingPage(part) {
     return m;
   }
   function morphSlots(was) {
-    const alias = gMorph, saved = gSaved;
+    const alias = gMorph, saved = gSaved, fold = gFoldTo;
     gMorph = gSaved = gFolded = null;
     if (still() || !gShown()) return;
+    gFoldTo = null;
     for (const n of gList.children) {
       const k = slotKey(n);
       if (k === undefined) continue;
@@ -10107,7 +10243,7 @@ function routingPage(part) {
       const from = old ? (old.ed === ed && !old.smart && n !== gSmartBox ? null : old.h) : ed && (k === "" || k === SMART_SLOT) ? 0 : null;
       // opening in place of the row clicked, it is held where that was
       if (from != null && ed && old) heldOpens(n, old.top);
-      if (from != null) slotMorph(n, from, ed, old?.top);
+      if (from != null) slotMorph(n, from, ed, old?.top, fold?.id === k ? fold.at : 0);
       if (!ed && saved === k) savedMark(n);
     }
   }
@@ -10124,7 +10260,7 @@ function routingPage(part) {
     held.lay = null;
     hold(held);
   }
-  function slotMorph(n, from, opening, top) {
+  function slotMorph(n, from, opening, top, at = 0) {
     const to = n.getBoundingClientRect().height;
     if (Math.abs(to - from) < 1) return false;
     const shape = opening ? { duration: 570, easing: SPRING } : { duration: 420, easing: IOS_EASE };
@@ -10135,7 +10271,7 @@ function routingPage(part) {
     n.style.overflow = CSS.supports("overflow", "clip") ? "clip" : "hidden";
     const grow = n.animate([{ height: from + "px" }, { height: to + "px" }], shape);
     trackSlotMorph(grow, n);
-    if (!opening && top < 0) foldInSight(n, grow, from, to, top);
+    if (!opening && top - at < 0) foldInSight(n, grow, from, to, top - at);
     if (opening) {
       // its parts come in from just above, one after another; those past
       // the first dozen together. Save and Cancel held at the window's
@@ -10893,7 +11029,7 @@ function routingPage(part) {
     plugin: "The plugin orders each request as it comes.",
   };
   function planRow(g, r, i, routing, out, onRow) {
-    const acct = planAccount(r), first = sameAccount(acct, g.first);
+    const acct = planAccount(r), first = !isGroupPin(g.first) && sameAccount(acct, g.first);
     const li = el("li", (i === 0 ? "on" : "") + (out || r.rest || r.paused ? " off" : ""));
     li.dataset.k = (out ? "out:" : "") + (r.id || r.member + "|" + r.provider + "|" + (r.who || ""));
     // who serves it and its model; the account or key it goes out on
@@ -10936,7 +11072,7 @@ function routingPage(part) {
     if (signedOut(r)) return t("Sign-in required");
     if (out) return r.capped && !r.unread || r.pastCap ? t("at its usage cap") : r.unread ? t("usage not known") : t("can't take it now");
     const used = () => {
-      if (!r.known) return r.kind === "key" && r.tokens ? t("{n} tokens lately", { n: tokens(r.tokens) }) : t("usage not known");
+      if (!r.known) return r.kind === "key" && r.tokens ? t("{n} tokens lately", { n: tokens(r.tokens) }) : r.kind === "account" && !seatCard(r) && seatFreeModel(r) ? t("free · costs nothing") : t("usage not known");
       const d = inD(r.renews?.[0]);
       return d ? t("{n} used · renews in {d}", { n: pct(r.used), d }) : t("{n} used", { n: pct(r.used) });
     };
@@ -13054,13 +13190,22 @@ function routingPage(part) {
       h.tabIndex = 0;
       h.setAttribute("aria-expanded", "true");
       h.title = t("Click to fold it");
-      const fold = () => {
+      // held at the window's top (routing.css), it folds the group into
+      // its row where the heading was: the row's top comes to where the
+      // editor's would be with the heading in its place, not left above
+      // the window with the groups under it in its place (chen on Discord)
+      const fold = (e) => {
         if (JSON.stringify(d) !== gEdit.was) return status(t("Save or Cancel your changes first"), "warn");
+        const v = ed.closest(".view"), lift = headLift(h);
+        gFoldTo = lift > 0.5 && v && window.scrollOnPurpose?.(e)
+          ? { id: g.id, at: ed.getBoundingClientRect().top + lift - v.getBoundingClientRect().top } : null;
         gEdit = null;
         renderGroups();
+        if (gFoldTo) foldTo(gFoldTo); // not morphed (reduced motion, or the list not on its own page)
+        gFoldTo = null;
       };
       h.onclick = fold;
-      h.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fold(); } };
+      h.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fold(e); } };
       // Smart edit: the group changed in words, the editor turning into
       // its box
       const smart = el("button", "text rt-gsmartbtn rt-gsmartedit");

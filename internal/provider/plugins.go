@@ -19,7 +19,6 @@ import (
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/probelog"
-	"github.com/yetone/magpie/internal/settings"
 )
 
 // A plugin's provider (see internal/plugin) is a subscription like the
@@ -198,6 +197,13 @@ func PluginAtForTest(id, pluginID, api string) Provider {
 // Another plugin's provider is sent them declared (#7350).
 func (p Provider) PluginTakesDeferred() bool {
 	return p.IsPlugin() && p.Account.plugin.DeferredTools
+}
+
+// PluginSeals is whether p is a plugin's provider whose config hook says
+// its upstream seals a Codex lead's subagent tasks as the ChatGPT backend
+// does and opens them again (plugin.Provider.Seals, #10456).
+func (p Provider) PluginSeals() bool {
+	return p.IsPlugin() && p.Account.plugin.Seals
 }
 
 // PluginPassesThrough is whether p is a plugin's provider whose config
@@ -387,7 +393,7 @@ func pluginModel(pp plugin.Provider, id string) (plugin.Model, bool) {
 			}
 		}
 	}
-	if len(settings.SharedModelIDs()) == 0 {
+	if len(sharedModelIDs()) == 0 {
 		return plugin.Model{}, false
 	}
 	if own := modelIDsOf(PluginID(pp.ID)).ownOf(id); own != id {
@@ -467,7 +473,8 @@ func pluginCatalog(pp plugin.Provider) []catalog.Model {
 			// serves a decision API (pp.Decide)
 			Decides: pp.Decide && m.Decides,
 			// the tiers it says its vendor serves the model at (#2514)
-			Tiers: m.ServiceTiers,
+			Tiers:    m.ServiceTiers,
+			AgentsV1: m.AgentsV1,
 		}
 		// a limit under catalog.LeastWindow (512, H20 on Discord) is none:
 		// the other one, or models.dev, answers (ListedWindow)
@@ -770,7 +777,9 @@ func pluginProviderServing(pp plugin.Provider, l pluginLogin, keys []string) Pro
 	}
 	a.sign = func(ctx context.Context, req *http.Request, body []byte) error { return nil }
 	a.transport = func(req *http.Request) (*http.Response, error) { return pluginFetch(pp, acct.Key, req) }
-	p := Provider{ID: id, Name: name, Icon: PluginIcon(pp), Website: pp.Website, Account: a}
+	// KeysURL: where the plugin says its API keys are made, which the
+	// page opens only after the user has seen its host (openKeysPage)
+	p := Provider{ID: id, Name: name, Icon: PluginIcon(pp), Website: pp.Website, KeysURL: pp.KeysURL, Account: a}
 	if c, ok := movedCards[pp.ID]; ok && PluginServes(pp.ID) {
 		p.Name, p.Icon, p.Website = c.name, c.icon, c.site // as the built-in was
 		m, _ := MigrationOf(pp.ID)

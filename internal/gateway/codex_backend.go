@@ -124,6 +124,9 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 		// it, as handle's and gemini's do (Jason on Discord: a held Codex
 		// turn showed as no model, "magpie · 0 on")
 		noteAsked(r.Context(), model)
+		// and kept for what Codex is told of the model that ran it
+		// (servedOnlyMoved), whatever magpie puts the turn on below
+		r = withCodexAsked(r, model)
 		// normalize Codex's "fast" word before the configured tier override,
 		// as /v1/responses does (gateway.go)
 		body = fastTier(body)
@@ -523,7 +526,7 @@ func canSeal(id string) bool {
 	if err != nil || p == nil {
 		return true
 	}
-	if p.Account != nil {
+	if p.Account != nil && !p.IsPlugin() {
 		return p.Account.Agent == "codex"
 	}
 	return provider.CodexMaySeal(*p)
@@ -1267,6 +1270,15 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		// matching provider.codexBody on /v1/responses
 		body = codexTierTakenOut(body)
 	}
+	// Codex's own drawing, which asks size "auto" every time, is asked at
+	// the resolution Settings set (codexAskedTier); untiered is the call
+	// as Codex sent it, asked once more should OpenAI turn that size away
+	var untiered []byte
+	if r.Method == http.MethodPost && (rest == "/images/generations" || rest == "/images/edits") {
+		if size := codexTierSize(body, codexAskedTier(body)); size != "" {
+			untiered, body = body, withString(body, "size", size)
+		}
+	}
 	u := base + rest
 	if r.URL.RawQuery != "" {
 		u += "?" + r.URL.RawQuery
@@ -1701,6 +1713,13 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 					}
 				}
 			}
+			if untiered != nil && (res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusUnprocessableEntity) {
+				// the size the tier asked turned away: asked once more as
+				// Codex asked it, at the model's own (tierRefused)
+				res.Body.Close()
+				body, untiered = untiered, nil
+				continue
+			}
 			if rest != "/responses" || tries >= 3 || (res.StatusCode != 400 && res.StatusCode != 404) {
 				break
 			}
@@ -1835,6 +1854,10 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				out.Header()[k] = vs
 			}
 		}
+		// the model the backend ran it on, said only when it isn't the
+		// one magpie sent: one magpie moved the turn to is no flag on
+		// the account (backendMovedTo)
+		servedOnlyMoved(out.Header(), codexAskedOf(r.Context()), modelOf(body))
 		if r.Method == http.MethodPost && rest == "/responses" && streams && base == provider.CodexBase && res.StatusCode < 400 && res.Header.Get("Content-Type") == "" {
 			// the ChatGPT backend (and codexSocket over it) streams without
 			// saying so: keep text/event-stream even without holdWriter
@@ -1908,7 +1931,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		if hw.mayAskAgain() && hw.failure != 0 && !hw.refused && codexBusy(hw.failure, hw.errBody()) && r.Context().Err() == nil {
 			// the backend too busy for the turn, said on its stream before
 			// any of the reply (#1418)
-			said := "OpenAI: " + string(hw.errBody())
+			said := "OpenAI: " + string(hw.errRaw())
 			if wait, ok := busyRules.asksAgain(hw.failure, res.Header, hw.errBody(), busyAgain, func(n int) (time.Duration, bool) { return passing(hw.failure, res.Header, hw.errBody(), n) }); ok {
 				res.Body.Close()
 				if !askAgain(hw.failure, said, wait) {
@@ -1928,7 +1951,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		if hw.mayAskAgain() && hw.failure != 0 && !hw.refused && codexAccountOut(hw.failure, hw.errBody()) && r.Context().Err() == nil && s.codexFallsBack(r, body) {
 			// the account out of its allowance, said on its stream before
 			// any of the reply: the fallbacks answer
-			said := "OpenAI: " + string(hw.errBody())
+			said := "OpenAI: " + string(hw.errRaw())
 			res.Body.Close()
 			handOut(hw.failure, said, hw.errBody())
 			end(hw.failure, said, 0, 0)
