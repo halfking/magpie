@@ -30,7 +30,10 @@ The following models have been verified working and are exposed to agents:
 These models are listed by the gateway but not currently exposed due to:
 - **Account permissions** — `deepseek-v4.1-flash`, `grok-4.7`
 - **Upstream quota** — Available intermittently
-- **Not picked** — `minimax-m3`, `minimax-m4`
+- **Not picked** — `deepseek-v4.1-flash`, `minimax-m3`, `minimax-m4`, `kimi-k3`, `grok-4.7`
+
+> `magpie provider kaixuan` 实测输出的 `not shown` 行把这 5 个模型统一归因为 `not picked`
+> （`not shown  deepseek-v4.1-flash, minimax-m3, minimax-m4, kimi-k3, grok-4.7 · not picked · magpie provider models kaixuan +<model> exposes one`）。
 
 ## Maintenance
 
@@ -62,7 +65,7 @@ magpie provider models kaixuan -model-name
 **Important**: Only models that pass end-to-end testing should be added to picks. Use the following test to verify:
 
 ```bash
-KEY=$(magpie provider kaixuan | grep 'key' | awk '{print $2}')
+KEY=$(magpie provider keys kaixuan | head -1)
 curl -s --max-time 60 http://127.0.0.1:3425/v1/messages \
   -H "x-api-key: $KEY" \
   -H "anthropic-version: 2023-06-01" \
@@ -98,10 +101,14 @@ magpie provider account-models kaixuan KEY-FINGERPRINT model-a model-b
 
 ## Agents Using This Provider
 
-- **Claude Code** (via `kaixuan/model-name`)
+`magpie provider kaixuan` 实测输出的 `used by` 行为 `Codex, OpenCode, Pi`。
+
 - **Codex**
 - **OpenCode**
 - **Pi**
+
+> **Claude Code** 不在 magpie 的 `used by` 列表里——它走 `~/.claude/settings.json` 这条独立链路，
+> 引用模型的方式是 `kaixuan/model-name`，与 magpie 的 provider 绑定是两回事。
 
 ## History
 
