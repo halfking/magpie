@@ -27,10 +27,13 @@ The following models have been verified working and are exposed to agents:
 
 ### Gateway Models Not Exposed
 
-These models are listed by the gateway but not currently exposed due to:
-- **Account permissions** — `deepseek-v4.1-flash`, `grok-4.7`
-- **Upstream quota** — Available intermittently
+These models are listed by the gateway but not currently exposed. `magpie provider kaixuan`
+attributes every one of them to a single reason:
 - **Not picked** — `deepseek-v4.1-flash`, `minimax-m3`, `minimax-m4`, `kimi-k3`, `grok-4.7`
+
+> The tool's `not shown` reasons are limited to `not picked` / `best in family…` / `free only…` /
+> `none picked…` (`internal/cli/providers_cli.go:605-615`) — it never reports "account permissions"
+> or "upstream quota".
 
 > `magpie provider kaixuan` 实测输出的 `not shown` 行把这 5 个模型统一归因为 `not picked`
 > （`not shown  deepseek-v4.1-flash, minimax-m3, minimax-m4, kimi-k3, grok-4.7 · not picked · magpie provider models kaixuan +<model> exposes one`）。
