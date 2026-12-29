@@ -788,10 +788,10 @@ func antigravityUsedHaveMenus(t *testing.T, filler int) {
 		ids[m.ModelID] = true
 	}
 	for _, c := range []struct{ ref, name string }{
-		{"kt/gpt-6.1-sol", "GPT-6.1 Sol · kt猫"},
-		{"ka/claude-opus-5-5", "Claude Opus 5.5 · kt猫 Claude"},
-		{"kt/gpt-6-sol", "GPT-6 Sol · kt猫"},
-		{"kt/gpt-5.6-terra", "GPT-5.6 Terra · kt猫"}, // a tier's
+		{"kt/gpt-6.1-sol", "kt猫 · GPT-6.1 Sol"},
+		{"ka/claude-opus-5-5", "kt猫 Claude · Claude Opus 5.5"},
+		{"kt/gpt-6-sol", "kt猫 · GPT-6 Sol"},
+		{"kt/gpt-5.6-terra", "kt猫 · GPT-5.6 Terra"}, // a tier's
 	} {
 		if ls := menus[c.name]; !slices.Contains(ls, "medium") || !slices.Contains(ls, "high") {
 			t.Errorf("%s (%s): menu %v, want Medium and High\n%v", c.name, c.ref, ls, got)
