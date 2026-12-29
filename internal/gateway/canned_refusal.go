@@ -56,10 +56,9 @@ type cannedRead struct {
 	off  bool // read as no canned line: nothing more is read
 }
 
-// read takes the reply's next event; ends says the stream read it as the
-// reply's end (eventEmptyEnd). A reply with no text yet is no canned
+// read takes the reply's next event. A reply with no text yet is no canned
 // line so far: what isn't text goes on as it did.
-func (c *cannedRead) read(ev []byte, ends bool) int {
+func (c *cannedRead) read(ev []byte) int {
 	if c.off {
 		return cannedNot
 	}
@@ -71,7 +70,7 @@ func (c *cannedRead) read(ev []byte, ends bool) int {
 	}
 	said := strings.TrimSpace(c.text)
 	switch {
-	case end || ends:
+	case end:
 		if said != "" && isCanned(said) {
 			return cannedWhole
 		}
@@ -88,8 +87,9 @@ func (c *cannedRead) said() string {
 }
 
 // replyText is the answer's text one event of a stream adds, in any
-// protocol, and whether the event ends the reply in the same chunk (Chat's
-// finish_reason, Gemini's finishReason beside the text). ok is false for
+// protocol, and whether the event ends the reply (Chat's finish_reason and
+// Gemini's finishReason beside the text, Anthropic's message_delta,
+// Responses' response.completed). ok is false for
 // anything a canned line has none of: a call, reasoning, an image, a
 // reply cut at its length, what isn't JSON ([DONE], message_stop, which
 // come only after the end). Frames that carry no new text (a block's
@@ -136,13 +136,14 @@ func replyText(ev []byte) (text string, end, ok bool) {
 			return "", false, len(cs) == 0
 		}
 		ok = true
+		var said growing
 		cs[0].Get("content.parts").ForEach(func(_, p gjson.Result) bool {
 			t := p.Get("text")
 			if t.Type != gjson.String || p.Get("thought").Bool() || len(p.Map()) != 1 {
 				ok = false
 				return false
 			}
-			text += t.String()
+			text = said.add(text, "", t.String())
 			return true
 		})
 		if fin := cs[0].Get("finishReason").String(); fin != "" {
@@ -163,9 +164,18 @@ func replyText(ev []byte) (text string, end, ok bool) {
 	// Responses'
 	case typ == "response.output_text.delta":
 		return v.Get("delta").String(), false, true
-	case typ == "response.output_text.done", typ == "response.created", typ == "response.in_progress",
-		typ == "response.completed":
+	case typ == "response.output_text.done", typ == "response.created", typ == "response.in_progress":
 		return "", false, true
+	case typ == "response.completed":
+		// it lists the text said already; a call listed here alone
+		// (giveListed) is one all the same
+		ok = true
+		v.Get("response.output").ForEach(func(_, it gjson.Result) bool {
+			t := it.Get("type").String()
+			ok = t == "message" || t == "reasoning"
+			return ok
+		})
+		return "", v.Get("response.status").String() == "completed", ok
 	case typ == "response.content_part.added", typ == "response.content_part.done":
 		return "", false, v.Get("part.type").String() == "output_text"
 	case typ == "response.output_item.added", typ == "response.output_item.done":
@@ -192,13 +202,14 @@ func wholeCanned(b []byte) (string, bool) {
 	}
 	v := gjson.ParseBytes(b)
 	var text string
+	var said growing
 	ok := true
 	texts := func(parts gjson.Result, textType string, thought func(gjson.Result) bool) {
 		parts.ForEach(func(_, p gjson.Result) bool {
 			switch {
 			case thought(p):
 			case p.Get("type").String() == textType:
-				text += p.Get("text").String()
+				text = said.add(text, "", p.Get("text").String())
 			default:
 				ok = false
 			}
@@ -227,7 +238,7 @@ func wholeCanned(b []byte) (string, bool) {
 			if t := p.Get("text"); t.Type != gjson.String || len(p.Map()) != 1 {
 				ok = false
 			} else {
-				text += t.String()
+				text = said.add(text, "", t.String())
 			}
 			return ok
 		})

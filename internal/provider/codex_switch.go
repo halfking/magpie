@@ -33,6 +33,7 @@ package provider
 // (#1907, keepsLogin).
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -114,7 +115,7 @@ func codexLookEvery(u map[string]SubscriptionQuota) time.Duration {
 			return codexNearOutEvery
 		}
 	}
-	return loginSwitchEvery
+	return piLookEvery(u)
 }
 
 // codexIdleAfter is how long no Codex session file has been written for
@@ -147,7 +148,7 @@ func codexDue(now, next time.Time, idle bool) bool {
 // accounts, given every (codexLookEvery), and whether that is for Codex
 // being idle: only an account not near out waits the longer while idle.
 func codexEveryAt(every time.Duration, now time.Time) (time.Duration, bool) {
-	if every >= loginSwitchEvery && codexIdle(now) {
+	if every >= loginSwitchEvery && codexIdle(now) && !piHasActiveAccount() {
 		return codexIdleLookEvery, true
 	}
 	return every, false
@@ -199,7 +200,7 @@ func SpentShareOf(routing string) float64 {
 // says: the share the account it is on is moved off at, and whether it is
 // kept on the first instead (keepsLogin).
 func loginSwitching(agent string) (share float64, keep bool) {
-	for _, p := range storedFile().Providers {
+	for _, p := range storedProviders() {
 		if p.ID == agent {
 			return SpentShareOf(p.Routing), p.keepsLogin()
 		}
@@ -225,10 +226,14 @@ func loginSwitching(agent string) (share float64, keep bool) {
 // allowance was spent (WalterAIBuilder on X); it stays with the requests,
 // and so under Before expiry, one by one, which stays on one as well.
 func returnsToFirst(agent string) bool {
-	for _, p := range storedFile().Providers {
+	for _, p := range storedProviders() {
 		if p.ID == agent {
 			// kept on the first (KeepLogin), set aside under SwitchOnly,
-			// is still the user's word that the first comes first
+			// is still the user's word that the first comes first; asked
+			// for the one that resets soonest, they said otherwise since
+			if p.soonest() {
+				return false
+			}
 			return p.Routing == Ordered || p.KeepLogin || agent == "codex" && !p.SwitchOnly && p.Routing != Drain && p.Routing != PaceDrain
 		}
 	}
@@ -331,11 +336,11 @@ func claudeUsedUp(agent string, out, known bool, q SubscriptionQuota, now time.T
 // NextLogin is the account agent should be signed in to instead of the
 // one it is on: the account magpie moved it off, once that has room again
 // (back); else, when the one it is on is spent, the first of its other
-// accounts that are on in magpie, in the order they were saved, whose
-// allowance is known and not spent, or, when every one is past its line
-// too, the one with the most room left (roomLeft). A saved Claude account
-// not read yet is read then (readSpare). ok is false when the agent should
-// stay.
+// accounts that are on in magpie, in the order they were saved (or the one
+// that resets soonest first, SwitchSoonest), whose allowance is known and
+// not spent, or, when every one is past its line too, the one with the
+// most room left (roomLeft). A saved Claude account not read yet is read
+// then (readSpare). ok is false when the agent should stay.
 func NextLogin(ctx context.Context, agent string) (from, to string, back, ok bool) {
 	if leftAlone(agent) || claudeApart(agent) {
 		return "", "", false, false // magpie has no say in its sign-in, or was told to leave it be
@@ -473,6 +478,9 @@ func NextLogin(ctx context.Context, agent string) (from, to string, back, ok boo
 	for user, q := range someLoginUsage(ctx, agent, users...) {
 		u[user] = q
 	}
+	if switchesSoonest(agent) {
+		soonestFirst(spares, u, now)
+	}
 	// every spare past its line too: the one with the most room left, when
 	// it has more than the one it is on by roomMargin, so that the agent
 	// isn't moved to and fro between two all but even; else it stays
@@ -517,6 +525,35 @@ func NextLogin(ctx context.Context, agent string) (from, to string, back, ok boo
 		return from, stale, false, true
 	}
 	return "", "", false, false
+}
+
+// soonestFirst orders spares by when the longest allowance of each (the
+// week's, a workspace seat's month) resets, soonest first: what is left of
+// it then is lost first. One that hasn't been read, or whose reset has
+// passed since, so that all of it is there again, comes after them, in the
+// order they were saved. It goes by the readings there are and asks for
+// none: a reset told earlier stays right until it comes.
+func soonestFirst(spares []Login, u map[string]SubscriptionQuota, now time.Time) {
+	resets := func(l Login) (at time.Time) {
+		var span time.Duration
+		for _, w := range u[l.User].Windows {
+			if w.Aside || w.Model != "" || w.Unlimited || w.ResetsAt == nil || w.Span <= span {
+				continue
+			}
+			at, span = *w.ResetsAt, w.Span
+		}
+		if !at.After(now) {
+			return time.Time{}
+		}
+		return at
+	}
+	slices.SortStableFunc(spares, func(a, b Login) int {
+		x, y := resets(a), resets(b)
+		if x.IsZero() || y.IsZero() {
+			return cmp.Compare(btoi(x.IsZero()), btoi(y.IsZero()))
+		}
+		return x.Compare(y)
+	})
 }
 
 // spendsFirst says whether the Codex account user, read as q, is set to
@@ -699,6 +736,7 @@ func SwitchWhenSpent(ctx context.Context, agent string) (string, error) {
 		log.Printf("%s: %s has used %g%% or more of its allowance; signed it in to %s", agent, from, share, to)
 		if agent == "codex" {
 			codexAppSwitched(true, true)
+			noteCodexContinue(from, to, time.Now())
 		}
 	}
 	if agent == "codex" {
@@ -850,6 +888,9 @@ func KeepOnAnAccountWithRoom(ctx context.Context) {
 				continue
 			}
 			lookAtSignIn(ctx, agent)
+		}
+		if readCodex {
+			lookAtPiSignIn(ctx)
 		}
 		// a sign-in made in Claude Code itself, or a proxy picked since,
 		// takes its account's proxy too (#1807)

@@ -42,9 +42,10 @@ func TestCodexApartTellsSameNamedGroupsApart(t *testing.T) {
 		}
 	}
 	// and another agent's list is left alone: its label is the name and
-	// "· routing group", as before
+	// "routing group", as before (this fork's default puts the provider
+	// before the name: "Routing group · Sol")
 	pi := LabelsFor("pi", shown)
-	if !slices.Contains(pi, "Sol · routing group") {
+	if !slices.Contains(pi, "Routing group · Sol") {
 		t.Errorf("pi's labels changed: %q", pi)
 	}
 }

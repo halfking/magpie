@@ -411,13 +411,11 @@ func currencySign(code string) string {
 func number(v any) (float64, bool) {
 	switch x := v.(type) {
 	case float64:
-		return x, true
+		return x, isAmount(x)
 	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
-		return f, err == nil
+		return parseAmount(x)
 	case json.Number:
-		f, err := x.Float64()
-		return f, err == nil
+		return parseAmount(x.String())
 	}
 	return 0, false
 }
@@ -756,15 +754,18 @@ func readOpenRouterFreeDaily(b []byte, now time.Time) (QuotaWindow, bool) {
 type vercelCredits struct {
 	Balance   any `json:"balance"`
 	TokenPass *struct {
-		Remaining any     `json:"remaining"`
-		ResetsAt  *string `json:"resets_at"`
-		Window    *struct {
-			Limit     any     `json:"limit"`
-			Used      any     `json:"used"`
-			StartedAt *string `json:"started_at"`
-			ResetsAt  *string `json:"resets_at"`
-		} `json:"window"`
+		Remaining any           `json:"remaining"`
+		ResetsAt  *string       `json:"resets_at"`
+		Window    *vercelWindow `json:"window"`
 	} `json:"token_pass"`
+}
+
+// vercelWindow is Token Pass's 5-hour window in /v1/credits' reply.
+type vercelWindow struct {
+	Limit     any     `json:"limit"`
+	Used      any     `json:"used"`
+	StartedAt *string `json:"started_at"`
+	ResetsAt  *string `json:"resets_at"`
 }
 
 // vercelScoped is Vercel AI Gateway refusing /v1/credits with a 403: a
@@ -805,8 +806,10 @@ const (
 
 // readVercelPass is the team's Token Pass as windows beside its AI
 // Gateway credits (tmr11235 on X): the 5-hour window's dollars spent of
-// its limit, with when it ends, and the month's credit left, with when it
-// starts again. Both are Aside, since a standard key spends the credits
+// its limit, with when it ends, and the month's spent of its grant
+// (vercelPassGrant), with when it starts again; a month whose grant isn't
+// known (no window, numbers that don't add up) is what it has left
+// alone. Both are Aside, since a standard key spends the credits
 // once either is used up (vercel.com/docs/ai-gateway/token-pass, "Use AI
 // Gateway credits after limits"), and Apart, their dollars being the
 // pass's and not the balance's. No pass adds nothing; a figure Vercel
@@ -855,7 +858,15 @@ func readVercelPass(b []byte, now time.Time) []QuotaWindow {
 	}
 	if left, ok := finite(r.TokenPass.Remaining); ok {
 		left = math.Round(max(0, left)*100) / 100
-		q := QuotaWindow{Name: vercelPassMonth, Balance: &left, Unit: "USD", Aside: true, Apart: true}
+		q := QuotaWindow{Name: vercelPassMonth, Unit: "USD", Aside: true, Apart: true}
+		if grant, ok := vercelPassGrant(r.TokenPass.Window, left, now, finite, when); ok {
+			// spent of the month's grant, drawn as the 5 hours are
+			// (justacati on X)
+			q.Amount, q.Limit = math.Round((grant-left)*100)/100, grant
+			q.Used = min(100, q.Amount/grant*100)
+		} else {
+			q.Balance = &left
+		}
 		if end := when(r.TokenPass.ResetsAt); end != nil && end.After(now) {
 			q.ResetsAt = end
 		}
@@ -863,6 +874,43 @@ func readVercelPass(b []byte, now time.Time) []QuotaWindow {
 	}
 	return ws
 }
+
+// vercelPassGrant is the month's Token Pass grant, in dollars, from the
+// 5-hour window's limit: /v1/credits tells no total, but documents the
+// window's limit as "Maximum allowance available in one 5-hour window
+// (20% of the monthly grant)" (vercel.com/docs/ai-gateway/sdks-and-apis/
+// rest-api, "Check credit balance"), so the grant is five of it. Not
+// known (false), and the month told by what is left alone, when there is
+// no window (Token Pass Plus has none, nor a legacy plan), its limit isn't
+// a positive number, or the parts don't add up: more left than the grant,
+// or the running window's spending more than the month has spent.
+func vercelPassGrant(w *vercelWindow, left float64, now time.Time, finite func(any) (float64, bool), when func(*string) *time.Time) (float64, bool) {
+	if w == nil {
+		return 0, false
+	}
+	limit, ok := finite(w.Limit)
+	if !ok || limit <= 0 {
+		return 0, false
+	}
+	grant := math.Round(limit*vercelPassWindows*100) / 100
+	const cent = 0.005 // the reply's figures are to the cent
+	if left > grant+cent {
+		return 0, false
+	}
+	if end := when(w.ResetsAt); end != nil && end.After(now) {
+		used, ok := finite(w.Used)
+		if !ok || used > grant-left+cent {
+			return 0, false
+		}
+	}
+	return grant, true
+}
+
+// vercelPassWindows is how many 5-hour windows' limits make Token Pass's
+// month: each is 20% of the monthly grant (vercel.com/docs/ai-gateway/
+// sdks-and-apis/rest-api; "capped at 20% of your monthly allowance",
+// vercel.com/docs/ai-gateway/token-pass).
+const vercelPassWindows = 5
 
 // vercelPassSpan is Token Pass's fixed window, from its first request
 // (vercel.com/docs/ai-gateway/token-pass/billing).
@@ -1160,7 +1208,7 @@ func cmdKeyBalance(ctx context.Context, key string, b []byte) (string, error) {
 		return "", err
 	}
 	if monthly, ok := number(c.Credits.Monthly); ok && monthly > 0 && c.Credits.PlanID == "" {
-		id, _, known := cmdKeyPlan(ctx, key)
+		id, _, _, known := cmdKeyPlan(ctx, key)
 		if !known {
 			return "", errCmdPlanUnread
 		}
@@ -1343,7 +1391,7 @@ func readBalanceOne(b []byte, path string) (string, *float64, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if math.IsInf(n, 0) || math.IsNaN(n) {
+	if !isAmount(n) {
 		return "", nil, fmt.Errorf("the balance path divides by nothing")
 	}
 	if sign == "" && e.dollar {
@@ -1388,7 +1436,7 @@ func readBalanceNumber(b []byte, path string) (n float64, sign string, percent b
 	if n, err = e.number(); err != nil {
 		return 0, sign, percent, err
 	}
-	if math.IsInf(n, 0) || math.IsNaN(n) {
+	if !isAmount(n) {
 		return 0, sign, percent, fmt.Errorf("%q divides by nothing", path)
 	}
 	if sign == "" && e.dollar {
@@ -2057,6 +2105,9 @@ type balanceSeen struct {
 	// plan is a sub2api key's subscription plan, when its reply told
 	// one (readSub2APIPlan), for its card's plan and end
 	plan *sub2APIPlan
+	// account is whose the balance is, hashed, when that was told apart
+	// from the balance (fireworksBalance)
+	account string
 }
 
 // balanceReadMain is balanceRead without the quota groups, telling seen
@@ -2068,6 +2119,14 @@ func balanceReadMain(ctx context.Context, p Provider, seen *balanceSeen) (amount
 	// id typed as a header's name among them (userIDHeader)
 	p.Headers = userIDHeader(p.Headers)
 	src, ok := balanceSourceOf(p)
+	if !ok && fireworksBalanceKey(p) {
+		// asked in several steps, its plan first (fireworks_plan.go)
+		left, whose, err := fireworksBalance(ctx, p)
+		if seen != nil {
+			seen.account = whose
+		}
+		return left, nil, nil, nil, err == nil, !errors.Is(err, errNoBalance), err
+	}
 	if !ok && probesBalance(p) {
 		// a relay added by hand: its balance where relays tell it, or
 		// no card (balance_probe.go)
@@ -2221,6 +2280,16 @@ func balanceAsk(ctx context.Context, p Provider, src balanceSource, u, method st
 		}
 	}
 	req.Header.Set("Accept", "application/json")
+	// a pause a 429 asked for is said as such; then each key at its own
+	// pace (BalanceEvery, slowed after a 429), unless the user asked for
+	// the card again
+	if err := balanceReadLimits.cooldownError(req.URL.String()); err != nil {
+		return nil, err
+	}
+	_, again := refreshing(ctx)
+	if err := balanceReadLimits.due(method, req.URL.String(), p.Key+"\x00"+src.token, p.BalanceReadEvery(), again); err != nil {
+		return nil, err
+	}
 	if err := balanceReadLimits.take(ctx, req.URL.String()); err != nil {
 		return nil, err
 	}
@@ -2434,7 +2503,7 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 		}
 		src, ok := balanceSourceOf(p)
 		zen := !ok && openCodeZen(p)
-		if !ok && !clineKeyCard(p) && !zen && !probesBalance(p) && !hasQuotaGroups(p) {
+		if !ok && !clineKeyCard(p) && !zen && !probesBalance(p) && !hasQuotaGroups(p) && !fireworksBalanceKey(p) {
 			// A key with a balance the user typed has a card of its own.
 			if p.TakesOwnBalance() {
 				for _, k := range ownBalanceKeys(p) {
@@ -2573,7 +2642,7 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 				q.BalanceParts = cardParts(parts)
 				q.BalanceSplit = split
 				q.Windows = append(q.Windows, ws...)
-				q.wideBalance = wide
+				q.whose = balanceWhose(seen, wide)
 				now := time.Now()
 				q.ReadAt = &now
 				// what routing goes by, read just now rather than in a minute,
@@ -2616,7 +2685,7 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 			for i := range out {
 				for _, k := range c.data {
 					if sameCard(k, out[i]) {
-						out[i].SharedBalance = k.SharedBalance
+						out[i].SharedBalance, out[i].MaybeShared = k.SharedBalance, k.MaybeShared
 					}
 				}
 			}

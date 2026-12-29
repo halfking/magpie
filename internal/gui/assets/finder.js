@@ -126,8 +126,12 @@ function rowShows(n, page) {
   const ps = n.agents && (providers || providersEarly?.got)?.providers;
   return !(ps && !ps.some((x) => n.agents.includes(x.account?.agent)));
 }
-// each part's rows the query finds, and whether each matched at all
-function setRows(fq) {
+// what one search has read: each part's rows with their words, and the other
+// pages' places. A search asks up to four times what is found, and nothing
+// it reads changes before it draws (setFind)
+let kept = null;
+// each part's rows, their words and their names' words
+function setRead() {
   const out = [];
   for (const id of SET_TABS) {
     const page = $("#setPage-" + id), tab = $("#setTab-" + id);
@@ -140,17 +144,26 @@ function setRows(fq) {
         continue;
       }
       if (n.parentElement.closest(".row")) continue; // a row in a row goes with it
-      const hit = fq.test(part + " " + head + " " + setText(n), part + " " + head + " " + nameText(n));
-      rows.push([n, hit, hit && rowShows(n, page)]);
+      const at = part + " " + head + " ";
+      rows.push([n, at + setText(n), at + nameText(n)]);
     }
     out.push([id, page, tab, rows]);
   }
   return out;
 }
+// the rows the query finds, and whether each matched at all
+const setRows = (fq) => (kept ? kept.rows ||= setRead() : setRead()).map(([id, page, tab, rows]) => [id, page, tab, rows.map(([n, text, name]) => {
+  const hit = fq.test(text, name);
+  return [n, hit, hit && rowShows(n, page)];
+})]);
 const setCount = (fq) => setRows(fq).reduce((s, [, , , rows]) => s + rows.filter((r) => r[2]).length, 0)
   + (window.setFeatsFind?.(fq, true) || 0) + elseFind(fq, true);
 window.setFind = function () {
   if (!provLinksDrawn && setQuery) provLinksDraw();
+  kept = {};
+  try { find(); } finally { kept = null; }
+};
+function find() {
   const v = $("#view-settings");
   v.classList.add("set-searching");
   // the words themselves, and the settings a concept in them is about;
@@ -190,8 +203,11 @@ window.setFind = function () {
   const none = $("#setNone"), typed = $("#setQ").value.trim();
   none.hidden = any && !near;
   none.classList.toggle("set-near", near);
-  none.textContent = near ? t("Settings related to “{q}”", { q: typed }) : t("No setting matches “{q}”", { q: typed });
-};
+  // written only when it says something else: a write is a change in the view,
+  // which searches again (app.js), every frame for as long as words are typed
+  const line = near ? t("Settings related to “{q}”", { q: typed }) : t("No setting matches “{q}”", { q: typed });
+  if (none.textContent !== line) none.textContent = line;
+}
 
 // a place's words: its English and the reader's language, lower case
 const say = (...s) => s.filter(Boolean).map((x) => x + " " + t(x)).join(" ").toLowerCase();
@@ -236,6 +252,8 @@ const USE_TABS = [["usage", "Overview", "allowances quota"], ["requests", "Reque
 const PROV_FIELDS = [["Models", "model"], ["Accounts", "keys", (p) => p.account || p.keyList?.length], ["API key", "token", (p) => !p.account && !p.keyList?.length],
   ["Endpoints", "base url address", (p) => !p.account], ["Proxy"], ["Fallback"], ["Context window"], ["Max output", "tokens", (p) => !p.account],
   ["Concurrency"], ["Requests per minute", "rpm rate limit"], ["Price rate"], ["Free for me"], ["Headers", "", (p) => !p.account], ["Extra body", "", (p) => !p.account]];
+
+let groupsAsked = false; // Routing's script, for its groups (places)
 
 // every place on the other pages: { page, key, name, sub, own, of, open }.
 // own is the place's own words, of its parent's (a group's or a provider's
@@ -338,6 +356,11 @@ function places() {
     }
   }
   // the routing groups, read by their page (plugins/routing/client.js)
+  // and once that is here, when no page of its was opened yet (windowparts.js)
+  if (pageOn("groups") && !window.routingFind && window.routingRead && !groupsAsked) {
+    groupsAsked = true;
+    routingRead().then(() => setQuery && setFind(), () => { groupsAsked = false; });
+  }
   const gs = pageOn("groups") && window.routingFind?.();
   for (const g of gs?.groups || []) {
     const of = (g.name + " " + g.id + " " + (g.note || "")).toLowerCase();
@@ -354,7 +377,7 @@ const FIRST = 8;
 let elseMore = new Set(), elseWords = "";
 function elseFind(fq, dry) {
   const q = fq?.key || "";
-  const found = !q ? [] : places().filter((x) => fq.test(x.own + " " + (x.of || ""), x.own + " " + (x.of || "")) && (!x.of || fq.any(x.own)));
+  const found = !q ? [] : (kept ? kept.places ||= places() : places()).filter((x) => fq.test(x.own + " " + (x.of || ""), x.own + " " + (x.of || "")) && (!x.of || fq.any(x.own)));
   if (dry) return found.length;
   let box = document.getElementById("setElse");
   if (!box) {
@@ -384,7 +407,7 @@ function elseFind(fq, dry) {
       const r = el("div", "row pref find-row");
       r.dataset.key = x.key;
       const who = el("div", "who");
-      who.append(el("div", "name", x.name));
+      who.append(el("div", x.key === v ? "name page-name" : "name", x.name));
       if (x.sub) who.append(el("div", "sub", x.sub));
       const go = el("button", "text", t("Open"));
       go.type = "button";

@@ -24,6 +24,7 @@ import (
 	"github.com/klauspost/compress/gzhttp"
 	"github.com/klauspost/compress/gzip"
 
+	"github.com/yetone/magpie/internal/duplex"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/proc"
@@ -142,6 +143,7 @@ func StartWeb(addr, version string) (*Web, error) {
 	if box != nil {
 		w.BoxLink = gateway.LazyCatURL() + "/"
 	}
+	rotateWallpaperDir()
 	w.srv = &http.Server{
 		Handler:           webServed(port, key, where, box, Handler(webHost{quit}, startBackend())),
 		ReadHeaderTimeout: 30 * time.Second,
@@ -157,6 +159,7 @@ func StartWeb(addr, version string) (*Web, error) {
 	}
 	updates.start()
 	news.start()
+	keepReaching(keepSettingsFollowed)
 	return w, nil
 }
 
@@ -181,8 +184,8 @@ func (w *Web) Wait() error {
 		return err
 	}
 	// End and reap plugin hosts before replacing this process (#3285).
-	plugin.EndHosts()
-	return update.Reexec(exe, os.Args[1:], append(os.Environ(), webRunKey+"="+w.key))
+	log.Printf("magpie web: restarting into %s", exe)
+	return update.Restart(exe, os.Args[1:], append(os.Environ(), webRunKey+"="+w.key), plugin.EndHosts)
 }
 
 // Close stops the web page and waits for this process's gateway to save its sessions.
@@ -836,7 +839,7 @@ func onePort(signedIn func(*http.Request) bool, page http.Handler) http.Handler 
 			gw.Front().ServeHTTP(rw, r)
 			return
 		}
-		toGateway.ServeHTTP(rw, r)
+		duplex.Serve(toGateway, rw, r)
 	})
 }
 

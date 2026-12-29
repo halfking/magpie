@@ -202,16 +202,30 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await settled(page);
           assert.deepEqual(shows(log), [20, 100], `${where}: the most is 100 (0% veil)`);
           assert.equal(await slider.getAttribute("aria-valuenow"), "100");
-          // a drag shows on the page while it moves, and is saved once let go
+          // a drag shows on the page while it moves, and saves once let go.
+          // The percentage stands left of the slider all the while, clear of
+          // the slider and of the names before it (chen on Discord)
+          const pct = slider.locator(".wall-show-pct");
+          assert.equal(await pct.isVisible(), true, `${where}: percentage shown at rest`);
+          assert.equal(await pct.textContent(), "100%", where);
+          const room = await slider.evaluate((s) => {
+            const p = s.querySelector(".wall-show-pct").getBoundingClientRect(), rows = document.querySelector("#wallpaperRow").getBoundingClientRect();
+            const hits = [...document.querySelectorAll("#wallpaperRow *")].filter((n) => !s.contains(n) && !n.contains(s) && !n.children.length && n.getClientRects().length).filter((n) => { const b = n.getBoundingClientRect(); return b.width && b.left < p.right && b.right > p.left && b.top < p.bottom && b.bottom > p.top; }).map((n) => n.className || n.textContent);
+            return { left: p.right <= s.getBoundingClientRect().left + 1, inRow: p.left >= rows.left - 1, hits };
+          });
+          assert.deepEqual(room, { left: true, inRow: true, hits: [] }, `${where}: the percentage's place`);
           const rail = await slider.locator(".rail").boundingBox();
           const knob = await slider.locator(".knob").boundingBox();
           await page.mouse.move(knob.x + knob.width / 2, knob.y + knob.height / 2);
           await page.mouse.down();
           await page.mouse.move(rail.x + 1, rail.y + 2, { steps: 4 });
+          assert.equal(await pct.isVisible(), true, `${where}: percentage visible while dragging`);
+          assert.equal(await pct.textContent(), "10%", `${where}: percentage reflects dragged value`);
           const seen = await page.evaluate(() => document.body.style.getPropertyValue("--wall-veil"));
           assert.match(seen, /var\(--bg\) 90%/, `${where}: dragged to the least, the page shows it at once`);
           assert.deepEqual(shows(log), [20, 100], `${where}: nothing is saved mid-drag`);
           await page.mouse.up();
+          assert.equal(await pct.isVisible(), true, `${where}: percentage stays on release`);
           await page.waitForFunction(() => document.getElementById("lookCSS")?.textContent.includes("var(--bg) 90%"));
           await settled(page);
           assert.deepEqual(shows(log), [20, 100, 10], `${where}: saved when let go`);

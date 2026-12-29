@@ -305,7 +305,7 @@ func (t *sshTunnel) login(ctx context.Context) (*ssh.Client, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, SSHTimeout)
 	defer cancel()
-	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	raw, err := dialTCP(ctx, 0, addr)
 	if err != nil {
 		return nil, sshWhy(addr, err)
 	}
@@ -466,15 +466,6 @@ func (t *sshTunnel) drop(c *ssh.Client) {
 	c.Close()
 }
 
-// hungUpForward is a forward the SSH server never answered: the channel
-// open ended with the connection gone. x/crypto answers that with
-// io.EOF since v0.59.0 (it said "unexpected packet in response to channel
-// open" before).
-type hungUpForward struct{ err error }
-
-func (e *hungUpForward) Error() string { return e.err.Error() }
-func (e *hungUpForward) Unwrap() error { return e.err }
-
 // dial opens addr through the SSH server, logging in again once when the
 // connection it had turned out to be gone.
 func (t *sshTunnel) dial(ctx context.Context, addr string) (net.Conn, error) {
@@ -492,10 +483,22 @@ func (t *sshTunnel) dial(ctx context.Context, addr string) (net.Conn, error) {
 		return nil, err
 	}
 	up, err = c.DialContext(ctx, "tcp", addr)
-	if err != nil && ctx.Err() == nil && errors.Is(err, io.EOF) {
-		err = &hungUpForward{err}
+	if err != nil && hungUpOnOpen(err) {
+		err = fmt.Errorf("%w: %w", errHungUpOnOpen, err)
 	}
 	return up, err
+}
+
+// errHungUpOnOpen is a server that let magpie log in twice and ended the
+// connection each time it was asked to forward, as macOS 27's sshd does
+// for AllowTcpForwarding no: it won't forward, like a refusal.
+var errHungUpOnOpen = errors.New("the SSH server hung up when asked to forward")
+
+// hungUpOnOpen is whether err, from opening a channel, is the connection
+// ending before the answer: io.EOF itself since x/crypto 0.62, a packet of
+// no type before it. A login cut off wraps its EOF and never comes here.
+func hungUpOnOpen(err error) bool {
+	return err == io.EOF || strings.Contains(err.Error(), "in response to channel open")
 }
 
 // serve is one SOCKS5 client of the tunnel: its login checked, then one
@@ -577,16 +580,13 @@ func (t *sshTunnel) serve(c net.Conn) {
 	cancel()
 	if err != nil {
 		var open *ssh.OpenChannelError
-		var hung *hungUpForward
 		code := byte(1)
 		if errors.As(err, &open) {
 			code = 5
 			if open.Reason == ssh.Prohibited {
 				code = 2
 			}
-		} else if errors.As(err, &hung) || strings.Contains(err.Error(), "in response to channel open") {
-			// the server hung up on the forward, as macOS 27's sshd
-			// does: it won't forward, like a refusal
+		} else if errors.Is(err, errHungUpOnOpen) {
 			code = 2
 		}
 		socksReply(c, code)

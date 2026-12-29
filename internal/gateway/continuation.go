@@ -509,10 +509,12 @@ func (c *continuation) unecho(s string) string {
 	if c.echo == "" {
 		return s
 	}
-	c.seen += s
-	if len(c.seen) < len(c.echo) && strings.HasPrefix(c.echo, c.seen) {
+	// what has come so far is how the echo begins, so only s is compared
+	if n := len(c.seen) + len(s); n < len(c.echo) && c.echo[len(c.seen):n] == s {
+		c.seen = c.echo[:n]
 		return "" // could still be the echo
 	}
+	c.seen += s
 	if strings.HasPrefix(c.seen, c.echo) {
 		s = c.seen[len(c.echo):]
 	} else {
@@ -530,6 +532,7 @@ func (c *continuation) unecho(s string) string {
 func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p provider.Provider, from, to provider.Protocol, request *Request, model string, zen *zenReply, u *Usage) (int, string) {
 	sw := newSSEWriter(w)
 	sw.member = memberWriterOf(r)
+	request.toldTo(r, p)
 	enc := encoder(from, sw, request, u)
 	free := request.Free
 	cont := &continuation{mode: prefillHow(p, to, model)}
@@ -541,6 +544,8 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 	var failedStatus int
 	// failedVendor: the vendor's own code for the error held (VendorCode)
 	var failedVendor string
+	// failedType: what the vendor called it (ErrType), for the usage row
+	var failedType string
 	// failedWait, failedResets: the wait the error held named (Wait,
 	// Resets), for the client's error to say too
 	var failedWait time.Duration
@@ -563,9 +568,13 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 	// named: the reply limit the client named, which a void's error
 	// names (a limit asked for in its place, voidRoom, isn't the agent's)
 	named := request.MaxTokens
-	empties := 0 // the times such a reply was asked again here
+	// voided: what the reply's void failed with, once it is asked again
+	// for more than it named (Server.voided)
+	voided := ""
+	empties := 0      // the times such a reply was asked again here
+	var has replyKept // what is kept of the reply, over all its tries
 	said, stop := false, ""
-	var kept []Event       // the reply's end, while nothing is said in it
+	var kept []Event       // the reply's end and counts, while nothing is said in it (keepEnd)
 	var before, this Usage // what the tries before this one billed, and this try
 	tried := false         // a try began: the next one's prompt is the reply's (restart)
 	// spoke: the reply has said something, a text or a call; relooped: this
@@ -615,14 +624,16 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 				h.mu.Unlock()
 			}
 		case KError:
-			if ev.Code == "" && cont.possible() && !inGroupTry(r.Context()) {
+			var final bool
+			ev.Text, final = noteStreamRefusal(w, p, cmp.Or(ev.Code, ev.VendorCode), ev.Text)
+			if ev.Code == "" && !final && cont.possible() && !inGroupTry(r.Context()) {
 				// held while the reply may yet go on; sent when it can't
 				failed, failedCode, failedStatus, cut = ev.Text, ev.Code, ev.Status, true
-				errNamed, failedVendor = ev.Status, ev.VendorCode
+				errNamed, failedVendor, failedType = ev.Status, ev.VendorCode, ev.ErrType
 				failedWait, failedResets = ev.Wait, ev.Resets
 				return
 			}
-			failed, failedCode, failedStatus = ev.Text, ev.Code, ev.Status
+			failed, failedCode, failedStatus, failedType = ev.Text, ev.Code, ev.Status, ev.ErrType
 			if ev.Code == "" {
 				// a refusal's status is magpie's, told by its code
 				errNamed = ev.Status
@@ -650,8 +661,16 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 			switch {
 			case saysSomething(ev):
 				said = true
+				// the counts kept came before this: sent after it, those of
+				// a reply's thinking stood for the whole reply's
+				kept = slices.DeleteFunc(kept, func(ev Event) bool {
+					if ev.Kind == KUsage {
+						enc.event(ev)
+					}
+					return ev.Kind == KUsage
+				})
 			case ev.Kind == KStop, ev.Kind == KUsage:
-				kept = append(kept, ev)
+				kept = keepEnd(kept, ev)
 				return
 			}
 		}
@@ -671,7 +690,7 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 		// continuation's prefill away
 		cutBy, cutCode, cutErr := failed, failedCode, serr
 		failed, failedCode, failedStatus, cut, serr = "", "", 0, false, nil
-		errNamed, failedVendor, spent = 0, "", false
+		errNamed, failedVendor, failedType, spent = 0, "", "", false
 		failedWait, failedResets = 0, time.Time{}
 		var held func() // what a textCallSee of this try holds back
 		var tail chatTail
@@ -680,9 +699,17 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 			req = cont.request(request)
 		}
 		res, actual, err := s.forwardTranslated(r.Context(), p, to, req, model, r.Header)
+		if voided != "" && !cont.resume && r.Context().Err() == nil {
+			if said, ok := voidAskOf(r.Context()).failedAgain(res, err); ok {
+				// the ask with more room failed before a word of it: the
+				// reply ends as the void it was, in the stream it began
+				failed = cmp.Or(said, voided)
+				break
+			}
+		}
 		if err != nil {
 			if !cont.resume {
-				return writeError(w, from, 502, nameOnce(p, err.Error())), err.Error()
+				return writeForwardError(w, from, p, err)
 			}
 			serr = err
 		}
@@ -742,11 +769,15 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 				b, _ := io.ReadAll(io.LimitReader(rd, 1<<20))
 				res.Body.Close()
 				failed = p.Name + " " + didNotStream + ": " + provider.APIError(b, "unexpected reply")
+				if voided != "" && !cont.resume {
+					failed = voided
+					break
+				}
 				if !cont.resume {
 					return writeError(w, from, 502, failed), failed
 				}
 			} else {
-				dec := carryReasoning(decoderFor(p, actual, request.Tools), from, actual, sealerIn(r.Context(), p))
+				dec := has.of(carryReasoning(decoderFor(p, actual, request.Tools), from, actual, sealerIn(r.Context(), p)))
 				attemptSee := see
 				if names := textCallNames(request.Tools); names != nil {
 					t := &textCallSee{names: names, aliases: zen.textCallAliases(names), see: see}
@@ -769,18 +800,21 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 					defer wmu.Unlock()
 					heard()
 					b := eventBytes(data)
-					tail.see(b)
+					if actual == provider.Chat {
+						tail.see(b) // nothing of another API's is asked of it
+					}
 					found.see(actual, b)
 					st := upstreamStop(b)
 					u.add(Usage{Upstream: upstreamOf(b), Stop: st, Tier: upstreamTier(b), searches: found.count()})
-					ended = ended || replyEnds(actual, data, st)
+					t := typeIn(actual, data)
+					ended = ended || typeEnds(actual, t, data, st)
 					if err := dec(data, attemptSee); err != nil {
 						return err
 					}
 					if cut || relooped {
 						return errStreamCut
 					}
-					if saidOver(actual, data) {
+					if saidOver(actual, t, data) {
 						// the upstream's own end: what the reply has is
 						// whole, hold or not (#5936)
 						return errDoneSaid
@@ -878,11 +912,30 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 				break
 			}
 			if voids && replyCheck(r.Context()) == nil && cutVoid(stop, !said, this.Output, request.MaxTokens) {
-				// a void cut at its length fails at once, asked again
-				// nowhere: its budget is spent, and a second ask at the
-				// same max_tokens would mostly spend it twice over before
-				// the error (#2972, its review)
-				if request.MaxTokens <= 0 && s.noteVoid(p, model, this.Output) && r.Context().Err() == nil {
+				// a void cut at its length fails at once, never asked again
+				// at the same limit: its budget is spent, and a second ask
+				// at the same max_tokens would mostly spend it twice over
+				// before the error (#2972, its review)
+				fails := cutVoidFailed(p.Name, 0, 0)
+				if named > 0 {
+					// asked again here, once, for more than the request
+					// named (voided), the reasoning the client has staying
+					// and the next try's following it
+					msg, more := s.voided(r.Context(), p, model, request.MaxTokens, this)
+					if more > 0 && r.Context().Err() == nil {
+						roomed := *request
+						roomed.MaxTokens, request = more, &roomed
+						voided = msg
+						before, this = before.plus(this, false), Usage{}
+						kept, stop = nil, ""
+						voidAskOf(r.Context()).askedAgain(more, msg)
+						enc.keepalive()
+						continue
+					}
+					if fails = msg; smallVoid(this.Output, request.MaxTokens) {
+						fails = "" // goes as it came
+					}
+				} else if request.MaxTokens <= 0 && s.noteVoid(p, model, this.Output) && r.Context().Err() == nil {
 					// the request named no limit, and the API's own
 					// default cut it: asked again here, once, for the
 					// room the model has (voidRoom), the reasoning the
@@ -896,8 +949,10 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 						continue
 					}
 				}
-				failed = cutVoidFailed(p.Name, named)
-				break
+				if fails != "" {
+					failed = fails
+					break
+				}
 			}
 			for _, ev := range kept {
 				enc.event(ev)
@@ -914,7 +969,7 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 		// an error the client already has ends the reply: nothing of it
 		// goes on after it (a group member's mid-reply error fails the
 		// try at once, for the group's next member, #733)
-		if errSent || p.PassesErrors() || !cont.again(failedStatus, failedCode, again, r.Context()) {
+		if errSent || p.PassesErrors() || pastHolding(serr) || !cont.again(failedStatus, failedCode, again, r.Context()) {
 			if held != nil {
 				// what was held goes as the text it is, as it used to;
 				// a reply that goes on reads it again instead
@@ -936,6 +991,9 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 		if errors.Is(serr, errEndedShort) {
 			failed = p.Name + ": " + errEndedShort.Error()
 		}
+	}
+	if failed != "" && failedType != "" {
+		u.ErrType = failedType
 	}
 	if failed != "" && markAntigravityRefused(w, p, request.System, failed) {
 		// the same refusal as the 429's, said inside the reply
@@ -971,18 +1029,46 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 	return 200, failed
 }
 
-// saidOver reports whether an upstream event is its protocol's own last
-// word on a reply that went well: Chat's [DONE], Anthropic's message_stop,
-// Responses' completed, incomplete or failed. A relay that holds the
-// connection after it must not hold the translated reply's end (#5936).
-func saidOver(proto provider.Protocol, data string) bool {
+// keepEnd is kept with ev, a KStop or a KUsage of a reply that has said
+// nothing yet. Each kind is kept once, a later one put onto the one there as
+// a collector puts it: a vendor that says its counts with every event of a
+// long think, or without end, takes no more room for it.
+func keepEnd(kept []Event, ev Event) []Event {
+	for i, was := range kept {
+		if was.Kind != ev.Kind {
+			continue
+		}
+		use := was.Usage
+		use.add(ev.Usage)
+		use.restart = was.Usage.restart || ev.Usage.restart
+		ev.Usage = use
+		ev.Model = cmp.Or(ev.Model, was.Model)
+		ev.RequestID = cmp.Or(ev.RequestID, was.RequestID)
+		if len(ev.SafeguardResults) == 0 {
+			ev.SafeguardResults = was.SafeguardResults
+		}
+		if len(ev.StopDetails) == 0 {
+			ev.StopDetails = was.StopDetails
+		}
+		kept[i] = ev
+		return kept
+	}
+	return append(kept, ev)
+}
+
+// saidOver reports whether an upstream event, of type t (typeIn), is its
+// protocol's own last word on a reply that went well: Chat's [DONE],
+// Anthropic's message_stop, Responses' completed, incomplete or failed. A
+// relay that holds the connection after it must not hold the translated
+// reply's end (#5936).
+func saidOver(proto provider.Protocol, t, data string) bool {
 	switch proto {
 	case provider.Chat:
 		return strings.TrimSpace(data) == "[DONE]"
 	case provider.Anthropic:
-		return eventType(data) == "message_stop"
+		return t == "message_stop"
 	case provider.Responses:
-		switch eventType(data) {
+		switch t {
 		case "response.completed", "response.incomplete", "response.failed":
 			return true
 		}
