@@ -71,7 +71,7 @@ func TestGroupNoteIsItsDescription(t *testing.T) {
 	codex := func(base string, hs ...string) map[string]any {
 		return described(get(base, CodexCatalogPath+"?client_version=0.170.0", hs...), "models", "slug", "description")
 	}
-	if got := codex(here.URL, "Authorization", "Bearer "+TokenFor("codex")); got["group/noted"] != "fast, cheap via magpie" || got["group/plain"] != "Plain · routing group via magpie" {
+	if got := codex(here.URL, "Authorization", "Bearer "+TokenFor("codex")); got["group/noted"] != "fast, cheap via magpie" || got["group/plain"] != "Routing group · Plain via magpie" {
 		t.Errorf("/v1/codex/models: %v", got)
 	}
 	openai := func(base string, hs ...string) map[string]any {
@@ -82,8 +82,8 @@ func TestGroupNoteIsItsDescription(t *testing.T) {
 	}
 	desktop := map[string]any{}
 	for _, m := range desktopListed(t) {
-		if n, _ := m["display_name"].(string); strings.HasPrefix(n, "Noted") || strings.HasPrefix(n, "Plain") {
-			desktop[n[:5]] = m["description"]
+		if n, _ := m["display_name"].(string); strings.HasPrefix(n, "Routing group · Noted") || strings.HasPrefix(n, "Routing group · Plain") {
+			desktop[strings.TrimPrefix(n, "Routing group · ")[:5]] = m["description"]
 		}
 	}
 	if d, _ := desktop["Noted"].(string); !strings.HasPrefix(d, "fast, cheap") || len(desktop) != 2 || strings.Contains(stringOf(desktop["Plain"]), "fast") {
@@ -106,14 +106,14 @@ func TestGroupNoteIsItsDescription(t *testing.T) {
 			muse[m.ID] = mc["description"]
 		}
 	}
-	if muse["group/noted"] != "fast, cheap · via magpie" || muse["group/plain"] != "via magpie" {
+	if muse["group/noted"] != "fast, cheap · via magpie" || muse["group/plain"] != "routing group · via magpie" {
 		t.Errorf("/muse-code/models: %v", muse)
 	}
 	spawn := map[string]string{}
 	for _, c := range spawnChoices(httptest.NewRequest("POST", "/v1/responses", nil), "fake/m1", false) {
 		spawn[c.slug] = c.name
 	}
-	if spawn["group/noted"] != "Noted · routing group · fast, cheap" || spawn["group/plain"] != "Plain · routing group" {
+	if spawn["group/noted"] != "Routing group · Noted · fast, cheap" || spawn["group/plain"] != "Routing group · Plain" {
 		t.Errorf("spawn_agent's lines: %v", spawn)
 	}
 
